@@ -15,6 +15,7 @@ const managerTestPassword = randomBytes(32).toString('base64url')
 let mongoServer: MongoMemoryServer
 let app: typeof import('../src/app.ts').app
 let User: typeof import('../src/models/User.ts').User
+let Company: typeof import('../src/models/Company.ts').Company
 let connectToDatabase: typeof import('../src/database.ts').connectToDatabase
 let runManagerSeed: typeof import('../src/seed-manager.ts').runManagerSeed
 let authenticate: typeof import('../src/middleware/authenticate.ts').authenticate
@@ -28,18 +29,27 @@ before(async () => {
   process.env.JWT_SECRET = testJwtSecret
   process.env.JWT_EXPIRY = '3600'
 
-  const [appModule, databaseModule, userModule, seedModule, authModule, authorizeModule] =
-    await Promise.all([
-      import('../src/app.ts'),
-      import('../src/database.ts'),
-      import('../src/models/User.ts'),
-      import('../src/seed-manager.ts'),
-      import('../src/middleware/authenticate.ts'),
-      import('../src/middleware/authorize.ts'),
-    ])
+  const [
+    appModule,
+    databaseModule,
+    userModule,
+    companyModule,
+    seedModule,
+    authModule,
+    authorizeModule,
+  ] = await Promise.all([
+    import('../src/app.ts'),
+    import('../src/database.ts'),
+    import('../src/models/User.ts'),
+    import('../src/models/Company.ts'),
+    import('../src/seed-manager.ts'),
+    import('../src/middleware/authenticate.ts'),
+    import('../src/middleware/authorize.ts'),
+  ])
   app = appModule.app
   connectToDatabase = databaseModule.connectToDatabase
   User = userModule.User
+  Company = companyModule.Company
   runManagerSeed = seedModule.runManagerSeed
   authenticate = authModule.authenticate
   authorizeRoles = authorizeModule.authorizeRoles
@@ -49,6 +59,7 @@ before(async () => {
 })
 
 beforeEach(async () => {
+  await Company.deleteMany({})
   await User.deleteMany({})
 })
 
@@ -60,6 +71,28 @@ after(async () => {
     await mongoServer.stop()
   }
 })
+
+async function createTestUser(role: 'MANAGER' | 'SALES_REP', email: string) {
+  return User.create({
+    name: role === 'MANAGER' ? 'Test Manager' : 'Test Sales Rep',
+    email,
+    passwordHash: await bcrypt.hash(testPassword, 4),
+    role,
+  })
+}
+
+function bearerToken(user: {
+  _id: { toString(): string }
+  role: 'MANAGER' | 'SALES_REP'
+}): string {
+  return jwt.sign({ role: user.role }, testJwtSecret, { subject: user._id.toString() })
+}
+
+const companyDetails = {
+  name: 'Northwind',
+  industry: 'Software',
+  website: 'https://northwind.example',
+}
 
 test('connects to a valid MongoDB URI', () => {
   assert.equal(mongoose.default.connection.readyState, 1)
@@ -224,4 +257,235 @@ test('the existing health endpoint remains available', async () => {
   const response = await request(app).get('/api/health')
   assert.equal(response.status, 200)
   assert.deepEqual(response.body, { status: 'ok' })
+})
+
+test('company validation rejects missing, malformed and unknown fields', async () => {
+  const salesRep = await createTestUser('SALES_REP', 'company-validation@example.com')
+  const authorization = `Bearer ${bearerToken(salesRep)}`
+
+  const missingWebsite = await request(app)
+    .post('/api/companies')
+    .set('Authorization', authorization)
+    .send({ name: companyDetails.name, industry: companyDetails.industry })
+  const malformedWebsite = await request(app)
+    .post('/api/companies')
+    .set('Authorization', authorization)
+    .send({ ...companyDetails, website: 'not-a-url' })
+  const unknownField = await request(app)
+    .post('/api/companies')
+    .set('Authorization', authorization)
+    .send({ ...companyDetails, extra: 'not allowed' })
+  const emptyUpdate = await request(app)
+    .patch('/api/companies/507f1f77bcf86cd799439011')
+    .set('Authorization', authorization)
+    .send({})
+  const malformedId = await request(app)
+    .get('/api/companies/not-an-object-id')
+    .set('Authorization', authorization)
+  const nonCanonicalObjectId = await request(app)
+    .get('/api/companies/0123456789ab')
+    .set('Authorization', authorization)
+
+  assert.equal(missingWebsite.status, 400)
+  assert.equal(malformedWebsite.status, 400)
+  assert.equal(unknownField.status, 400)
+  assert.equal(emptyUpdate.status, 400)
+  assert.equal(malformedId.status, 400)
+  assert.equal(nonCanonicalObjectId.status, 400)
+})
+
+test('sales representatives create companies for themselves and only see their own', async () => {
+  const manager = await createTestUser('MANAGER', 'company-manager-access@example.com')
+  const owner = await createTestUser('SALES_REP', 'company-owner@example.com')
+  const otherRep = await createTestUser('SALES_REP', 'company-other@example.com')
+  const attemptedOwnerAssignment = await request(app)
+    .post('/api/companies')
+    .set('Authorization', `Bearer ${bearerToken(owner)}`)
+    .send({ ...companyDetails, ownerSalesRepId: otherRep._id.toString() })
+  const created = await request(app)
+    .post('/api/companies')
+    .set('Authorization', `Bearer ${bearerToken(owner)}`)
+    .send(companyDetails)
+
+  const privateCompany = await Company.create({
+    ...companyDetails,
+    name: 'Private Company',
+    ownerSalesRep: otherRep._id,
+  })
+  const list = await request(app)
+    .get('/api/companies')
+    .set('Authorization', `Bearer ${bearerToken(owner)}`)
+  const inaccessible = await request(app)
+    .get(`/api/companies/${privateCompany._id}`)
+    .set('Authorization', `Bearer ${bearerToken(owner)}`)
+  const managerList = await request(app)
+    .get('/api/companies')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+  const managerCanReadPrivateCompany = await request(app)
+    .get(`/api/companies/${privateCompany._id}`)
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+
+  assert.equal(attemptedOwnerAssignment.status, 403)
+  assert.equal(created.status, 201)
+  assert.equal(created.body.company.ownerSalesRepId, owner._id.toString())
+  assert.equal(created.body.company.archivedAt, null)
+  assert.equal(list.status, 200)
+  assert.deepEqual(list.body.companies.map((company: { id: string }) => company.id), [
+    created.body.company.id,
+  ])
+  assert.equal(inaccessible.status, 404)
+  assert.equal(managerList.body.companies.length, 2)
+  assert.equal(managerCanReadPrivateCompany.status, 200)
+})
+
+test('managers assign and transfer company ownership; sales reps can edit but not transfer', async () => {
+  const manager = await createTestUser('MANAGER', 'company-manager@example.com')
+  const firstOwner = await createTestUser('SALES_REP', 'company-first-owner@example.com')
+  const secondOwner = await createTestUser('SALES_REP', 'company-second-owner@example.com')
+  const managerAuthorization = `Bearer ${bearerToken(manager)}`
+
+  const missingOwner = await request(app)
+    .post('/api/companies')
+    .set('Authorization', managerAuthorization)
+    .send(companyDetails)
+  const invalidOwner = await request(app)
+    .post('/api/companies')
+    .set('Authorization', managerAuthorization)
+    .send({ ...companyDetails, ownerSalesRepId: manager._id.toString() })
+  const created = await request(app)
+    .post('/api/companies')
+    .set('Authorization', managerAuthorization)
+    .send({ ...companyDetails, ownerSalesRepId: firstOwner._id.toString() })
+
+  assert.equal(missingOwner.status, 400)
+  assert.equal(invalidOwner.status, 400)
+  assert.equal(created.status, 201)
+  assert.equal(created.body.company.ownerSalesRepId, firstOwner._id.toString())
+
+  const ownerAuthorization = `Bearer ${bearerToken(firstOwner)}`
+  const edited = await request(app)
+    .patch(`/api/companies/${created.body.company.id}`)
+    .set('Authorization', ownerAuthorization)
+    .send({ name: 'Updated Northwind' })
+  const deniedTransfer = await request(app)
+    .patch(`/api/companies/${created.body.company.id}`)
+    .set('Authorization', ownerAuthorization)
+    .send({ ownerSalesRepId: secondOwner._id.toString() })
+  const transferred = await request(app)
+    .patch(`/api/companies/${created.body.company.id}`)
+    .set('Authorization', managerAuthorization)
+    .send({ ownerSalesRepId: secondOwner._id.toString() })
+  const newOwnerCanRead = await request(app)
+    .get(`/api/companies/${created.body.company.id}`)
+    .set('Authorization', `Bearer ${bearerToken(secondOwner)}`)
+
+  assert.equal(edited.status, 200)
+  assert.equal(edited.body.company.name, 'Updated Northwind')
+  assert.equal(deniedTransfer.status, 403)
+  assert.equal(transferred.status, 200)
+  assert.equal(transferred.body.company.ownerSalesRepId, secondOwner._id.toString())
+  assert.equal(newOwnerCanRead.status, 200)
+})
+
+test('managers can access all companies and only managers can archive or restore', async () => {
+  const manager = await createTestUser('MANAGER', 'archive-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'archive-owner@example.com')
+  const created = await request(app)
+    .post('/api/companies')
+    .set('Authorization', `Bearer ${bearerToken(owner)}`)
+    .send(companyDetails)
+  const companyId = created.body.company.id as string
+  const ownerAuthorization = `Bearer ${bearerToken(owner)}`
+  const managerAuthorization = `Bearer ${bearerToken(manager)}`
+
+  const deniedArchive = await request(app)
+    .post(`/api/companies/${companyId}/archive`)
+    .set('Authorization', ownerAuthorization)
+  const archived = await request(app)
+    .post(`/api/companies/${companyId}/archive`)
+    .set('Authorization', managerAuthorization)
+  const ownerCannotReadArchived = await request(app)
+    .get(`/api/companies/${companyId}`)
+    .set('Authorization', ownerAuthorization)
+  const ownerCannotRestore = await request(app)
+    .post(`/api/companies/${companyId}/restore`)
+    .set('Authorization', ownerAuthorization)
+  const managersCanReadArchived = await request(app)
+    .get(`/api/companies/${companyId}`)
+    .set('Authorization', managerAuthorization)
+  const managerList = await request(app)
+    .get('/api/companies')
+    .set('Authorization', managerAuthorization)
+  const restored = await request(app)
+    .post(`/api/companies/${companyId}/restore`)
+    .set('Authorization', managerAuthorization)
+  const ownerCanReadRestored = await request(app)
+    .get(`/api/companies/${companyId}`)
+    .set('Authorization', ownerAuthorization)
+
+  assert.equal(created.status, 201)
+  assert.equal(deniedArchive.status, 403)
+  assert.equal(archived.status, 200)
+  assert.equal(typeof archived.body.company.archivedAt, 'string')
+  assert.equal(ownerCannotReadArchived.status, 404)
+  assert.equal(ownerCannotRestore.status, 403)
+  assert.equal(managersCanReadArchived.status, 200)
+  assert.equal(managerList.body.companies.length, 1)
+  assert.notEqual(managerList.body.companies[0].archivedAt, null)
+  assert.equal(restored.status, 200)
+  assert.equal(restored.body.company.archivedAt, null)
+  assert.equal(ownerCanReadRestored.status, 200)
+})
+
+test('archiving and restoring a company preserves its business fields', async () => {
+  const manager = await createTestUser('MANAGER', 'archive-fields-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'archive-fields-owner@example.com')
+  const created = await request(app)
+    .post('/api/companies')
+    .set('Authorization', `Bearer ${bearerToken(owner)}`)
+    .send(companyDetails)
+  const companyId = created.body.company.id as string
+  const managerAuthorization = `Bearer ${bearerToken(manager)}`
+
+  const archived = await request(app)
+    .post(`/api/companies/${companyId}/archive`)
+    .set('Authorization', managerAuthorization)
+  const restored = await request(app)
+    .post(`/api/companies/${companyId}/restore`)
+    .set('Authorization', managerAuthorization)
+
+  const businessFields = (company: {
+    name: string
+    industry: string
+    website: string
+    ownerSalesRepId: string
+  }) => ({
+    name: company.name,
+    industry: company.industry,
+    website: company.website,
+    ownerSalesRepId: company.ownerSalesRepId,
+  })
+
+  assert.equal(created.status, 201)
+  assert.equal(archived.status, 200)
+  assert.equal(restored.status, 200)
+  assert.deepEqual(businessFields(archived.body.company), businessFields(created.body.company))
+  assert.deepEqual(businessFields(restored.body.company), businessFields(created.body.company))
+})
+
+test('all Company endpoints require authentication', async () => {
+  const companyId = '507f1f77bcf86cd799439011'
+  const unauthenticatedResponses = await Promise.all([
+    request(app).get('/api/companies'),
+    request(app).post('/api/companies').send(companyDetails),
+    request(app).get(`/api/companies/${companyId}`),
+    request(app).patch(`/api/companies/${companyId}`).send({ name: 'Updated Northwind' }),
+    request(app).post(`/api/companies/${companyId}/archive`),
+    request(app).post(`/api/companies/${companyId}/restore`),
+  ])
+
+  assert.deepEqual(
+    unauthenticatedResponses.map((response) => response.status),
+    [401, 401, 401, 401, 401, 401],
+  )
 })

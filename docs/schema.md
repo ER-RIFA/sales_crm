@@ -20,23 +20,47 @@ uniqueness is enforced by a MongoDB unique index; duplicate-key errors are
 returned as HTTP 409. `User.init()` waits for that index before the API starts.
 Safe API responses are built from an explicit field allowlist.
 
-There are no implemented relationships or denormalized CRM data yet. A
-protected request looks up the user by ID so deleted users or users whose role
+Protected requests look up the user by ID so deleted users or users whose role
 no longer matches the token cannot keep using it.
+
+### Company collection
+
+| Field | Mongoose type | Constraints and purpose |
+|-------|---------------|-------------------------|
+| `name` | String | Required and trimmed |
+| `industry` | String | Required and trimmed |
+| `website` | String | Required, URL-validated, and trimmed |
+| `ownerSalesRep` | ObjectId reference | Required; references a `User` whose role is `SALES_REP` |
+| `archivedAt` | Date or null | Null while active; set when a Manager archives the company |
+| `createdAt` | Date | Added by Mongoose timestamps |
+| `updatedAt` | Date | Added by Mongoose timestamps |
+| `_id` | ObjectId | Added by MongoDB/Mongoose |
+
+The `{ ownerSalesRep: 1, archivedAt: 1 }` index supports the Sales Rep
+ownership and active-company query. Managers can access all companies,
+including archived ones. Sales Reps can access only their own active companies;
+inaccessible and missing company IDs both return 404.
+
+Sales Rep-created companies are assigned to that Sales Rep. Managers must
+provide a valid Sales Rep owner on creation and are the only users who can
+transfer an existing company. Archiving only changes `archivedAt`; it does not
+delete company data or cascade to other collections.
 
 ## Planned models — not implemented
 
-- **Company** — planned; no collection or fields implemented.
 - **Deal** — planned; no collection or fields implemented.
 - **DealActivity** — planned; no collection or fields implemented.
 - **Alert** — planned; no collection or fields implemented.
 
-No relationships among these planned models have been implemented.
+Deals, deal ownership, deal lifecycle, and collaborator relationships have not
+been implemented. A future Deal must reference one Company; archiving a Company
+must preserve any such Deal and its reference.
 
 ## Scaling considerations
 
 The email unique index supports account lookups and prevents duplicate
 registrations. Authentication currently performs a database lookup for each
 protected request to check that the user exists and their role has not changed.
-At substantially higher traffic, that lookup and connection capacity would
-need measurement and deliberate scaling; no cache or sharding is implemented.
+Company list queries are scoped by owner and archive state for Sales Reps.
+At substantially higher traffic, lookup and connection capacity would need
+measurement and deliberate scaling; no cache or sharding is implemented.

@@ -54,3 +54,24 @@
   against a temporary MongoDB instance without storing credentials. The
   downloaded MongoDB binary is test infrastructure, not an application
   dependency.
+
+## Decision 7 — Company ownership and access
+
+- **Chose:** Every Company has one `ownerSalesRep` reference to a `SALES_REP`
+  User. Sales Reps creating a Company become its owner; Managers assign an
+  existing Sales Rep and are the only role allowed to transfer ownership.
+- **Chose:** Managers can access all Companies. Sales Reps can access only
+  their own active Companies; inaccessible IDs return 404 to avoid exposing
+  whether another user's Company exists.
+- **Why:** This enforces the Stage 3A ownership and privacy requirements in the
+  backend rather than trusting client-side filtering.
+
+## Decision 8 — Company archival
+
+- **Chose:** Soft archival with nullable `archivedAt`; archive and restore
+  endpoints are Manager-only and idempotent.
+- **Chose:** Managers can list and read archived Companies. Sales Rep access
+  is limited to active owned Companies.
+- **Why:** Archival is reversible and does not delete Company data or cascade
+  to future Deal records. Deal and collaborator behavior will be implemented
+  in later stages.

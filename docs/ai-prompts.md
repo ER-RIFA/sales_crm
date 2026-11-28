@@ -68,3 +68,24 @@ foundation and `SUBMISSION.md` were left unchanged.
 
 Atlas connectivity itself has not been tested because no Atlas URI or
 credentials were available in the workspace.
+
+## Stage 3A Company management
+
+### Prompt (abridged excerpt of the approved request)
+
+> Implement Company Management only. Companies require a name, industry,
+> website, and owning Sales Rep. Managers and Sales Reps can create and edit;
+> only Managers can archive and restore. Sales Reps must not access another
+> Rep's private Companies. Do not implement Deals or Collaborators yet.
+
+### What was implemented
+
+The Company Mongoose model, strict Zod validation, protected create/list/detail
+and update endpoints, Manager-only archive/restore endpoints, Sales Rep owner
+scoping, Manager assignment and ownership transfer, and isolated integration
+tests. Archiving sets or clears `archivedAt` and does not delete Company data.
+
+### Deliberately deferred
+
+Deal records and their Company relationship, deal lifecycle, and collaborator
+models or APIs are not implemented in Stage 3A.
