@@ -56,7 +56,7 @@ delete company data or cascade to other collections.
 | `ownerSalesRep` | ObjectId reference | Required; references a `User` whose role is `SALES_REP` |
 | `company` | ObjectId reference | Required; references exactly one Company |
 | `stage` | String enum | Required; one of `NEW`, `QUALIFIED`, `PROPOSAL`, `NEGOTIATION`, `WON`, or `LOST`; defaults to `NEW` |
-| `stageBeforeClosure` | String enum or null | Reserved for future reopening behavior; not populated by this step |
+| `stageBeforeClosure` | String enum or null | Stores the Deal stage immediately before it is closed as `WON` or `LOST`; cleared after reopening |
 | `createdAt` | Date | Added by Mongoose timestamps |
 | `updatedAt` | Date | Added by Mongoose timestamps |
 | `_id` | ObjectId | Added by MongoDB/Mongoose |
@@ -84,7 +84,12 @@ modify lifecycle fields. Allowed forward transitions are `NEW → QUALIFIED`,
 `NEGOTIATION → PROPOSAL`; each requires a non-empty reason. Same-stage,
 non-adjacent, invalid, and transitions from `WON` or `LOST` are rejected.
 Ordinary Deal fields remain editable on closed Deals. Stage-transition activity
-and Manager reopening are not implemented.
+is recorded transactionally. Only Managers can reopen a `WON` or `LOST` Deal
+through `POST /api/deals/:dealId/reopen`. Reopening restores the valid,
+non-closed stage stored in `stageBeforeClosure`; the client cannot choose the
+destination. The field is cleared after reopening, and the Deal update and
+`DEAL_REOPENED` activity are committed in the same transaction. Missing,
+invalid, or closed stored stages are rejected rather than guessed.
 
 ### Collaborator collections
 
@@ -134,9 +139,12 @@ must use model creation and must not expose raw collection mutation.
 - **Alert** — no collection or fields implemented.
 
 Deal stage transitions are available through a dedicated API path with
-adjacency and backward-reason validation. Deal creation activity is recorded,
-but stage-transition activity integration, Manager reopening, and alerts have
-not been implemented.
+adjacency and backward-reason validation. Successful stage changes record
+`STAGE_CHANGED` or `STAGE_MOVED_BACK` activity in the same transaction as the
+conditional Deal update. The update compares against the stage used for
+validation, and a stale transition does not create an activity. Deal creation
+activity is also recorded transactionally. Manager reopening is implemented;
+alerts have not been implemented.
 
 ## Scaling considerations
 

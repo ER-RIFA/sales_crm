@@ -88,6 +88,9 @@ stored in this repository.
 ## Stage 3B boundary
 
 Company, Deal, and collaborator management are available through the backend
-API. Deal stage transitions and Deal creation activity are implemented; stage
-transition activity, Manager reopening, alerts, analytics, CSV export, and a
-production login UI remain unimplemented. The frontend foundation is unchanged.
+API. Deal stage transitions record activity in the same transaction as the
+conditional stage update, and Deal creation activity is transactional.
+Managers can reopen closed Deals by restoring the stored pre-closure stage;
+the reopening update and `DEAL_REOPENED` activity are transactional. Alerts,
+analytics, CSV export, and a production login UI remain unimplemented. The
+frontend foundation is unchanged.

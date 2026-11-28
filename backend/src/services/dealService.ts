@@ -51,6 +51,15 @@ function effectiveStageBeforeClosure(stage: unknown): DealStage | null {
     : null
 }
 
+function isReopenStage(stage: unknown): stage is DealStage {
+  return (
+    typeof stage === 'string' &&
+    DEAL_STAGES.some((candidate) => candidate === stage) &&
+    stage !== 'WON' &&
+    stage !== 'LOST'
+  )
+}
+
 function toSafeDeal(deal: DealDocument): SafeDeal {
   return {
     id: deal._id.toString(),
@@ -76,9 +85,14 @@ async function findAccessibleDeal(
   dealId: string,
   auth: DealAuth,
   requiredPermission: 'VIEW' | 'EDIT' = 'VIEW',
+  session?: ClientSession,
 ): Promise<DealDocument> {
   validateDealId(dealId)
-  const deal = await Deal.findById(dealId)
+  const dealQuery = Deal.findById(dealId)
+  if (session) {
+    dealQuery.session(session)
+  }
+  const deal = await dealQuery
 
   if (!deal) {
     throw new HttpError('Deal not found.', 404)
@@ -88,10 +102,14 @@ async function findAccessibleDeal(
     return deal
   }
 
-  const collaborator = await DealCollaborator.findOne({
+  const collaboratorQuery = DealCollaborator.findOne({
     deal: deal._id,
     salesRep: auth.userId,
   }).select('permission')
+  if (session) {
+    collaboratorQuery.session(session)
+  }
+  const collaborator = await collaboratorQuery
 
   if (!collaborator) {
     throw new HttpError('Deal not found.', 404)
@@ -331,29 +349,140 @@ export async function transitionDealStage(
   input: TransitionDealStageInput,
   auth: DealAuth,
 ): Promise<SafeDeal> {
-  const deal = await findAccessibleDeal(dealId, auth, 'EDIT')
-  const previousStage = deal.stage
-  const transition = validateDealStageTransition(previousStage, input.stage, input.reason)
+  const session = await mongoose.startSession()
+  let updatedDeal: DealDocument | undefined
+  try {
+    await session.withTransaction(async () => {
+      const deal = await findAccessibleDeal(dealId, auth, 'EDIT', session)
+      const previousStage = deal.stage
+      const transition = validateDealStageTransition(previousStage, input.stage, input.reason)
 
-  if (!transition.valid) {
-    throw new HttpError(stageTransitionErrorMessages[transition.error], 400)
+      if (!transition.valid) {
+        throw new HttpError(stageTransitionErrorMessages[transition.error], 400)
+      }
+
+      const currentStageFilter =
+        previousStage === 'NEW'
+          ? { $or: [{ stage: 'NEW' }, { stage: { $exists: false } }] }
+          : { stage: previousStage }
+      const stageUpdate: { stage: DealStage; stageBeforeClosure?: DealStage } = {
+        stage: input.stage,
+      }
+      if (input.stage === 'WON' || input.stage === 'LOST') {
+        stageUpdate.stageBeforeClosure = previousStage
+      }
+      const transitionedDeal = await Deal.findOneAndUpdate(
+        { _id: deal._id, ...currentStageFilter },
+        { $set: stageUpdate },
+        { new: true, runValidators: true, session },
+      )
+
+      if (!transitionedDeal) {
+        throw new HttpError('Deal stage changed before the transition could be applied.', 409)
+      }
+
+      await DealActivity.create(
+        [
+          {
+            deal: transitionedDeal._id,
+            actor: auth.userId,
+            type: transition.direction === 'FORWARD' ? 'STAGE_CHANGED' : 'STAGE_MOVED_BACK',
+            fromStage: previousStage,
+            toStage: input.stage,
+            reason: transition.direction === 'BACKWARD' ? input.reason ?? null : null,
+            note: null,
+            previousOwner: null,
+            newOwner: null,
+          },
+        ],
+        { session },
+      )
+      updatedDeal = transitionedDeal
+    })
+  } finally {
+    await session.endSession()
   }
-
-  const currentStageFilter =
-    previousStage === 'NEW'
-      ? { $or: [{ stage: 'NEW' }, { stage: { $exists: false } }] }
-      : { stage: previousStage }
-  const updatedDeal = await Deal.findOneAndUpdate(
-    { _id: deal._id, ...currentStageFilter },
-    { $set: { stage: input.stage } },
-    { new: true, runValidators: true },
-  )
 
   if (!updatedDeal) {
-    throw new HttpError('Deal stage changed before the transition could be applied.', 409)
+    throw new Error('Deal stage transition transaction did not complete.')
+  }
+  return toSafeDeal(updatedDeal)
+}
+
+export async function reopenDeal(dealId: string, auth: DealAuth): Promise<SafeDeal> {
+  if (auth.role !== 'MANAGER') {
+    throw new HttpError('Only Managers can reopen Deals.', 403)
   }
 
-  return toSafeDeal(updatedDeal)
+  const session = await mongoose.startSession()
+  let reopenedDeal: DealDocument | undefined
+  let validatedState: { stage: 'WON' | 'LOST'; restoreStage: DealStage } | undefined
+  try {
+    await session.withTransaction(async () => {
+      const deal = await findAccessibleDeal(dealId, auth, 'EDIT', session)
+
+      if (
+        validatedState &&
+        (deal.stage !== validatedState.stage ||
+          deal.stageBeforeClosure !== validatedState.restoreStage)
+      ) {
+        throw new HttpError('Deal changed before it could be reopened.', 409)
+      }
+
+      if (deal.stage !== 'WON' && deal.stage !== 'LOST') {
+        throw new HttpError('Only WON or LOST Deals can be reopened.', 400)
+      }
+
+      const previousStage = deal.stage
+      const restoreStage = deal.stageBeforeClosure
+      if (!isReopenStage(restoreStage)) {
+        throw new HttpError(
+          'Deal cannot be reopened because its previous stage is missing or invalid.',
+          400,
+        )
+      }
+      validatedState = { stage: previousStage, restoreStage }
+
+      const updated = await Deal.findOneAndUpdate(
+        {
+          _id: deal._id,
+          stage: previousStage,
+          stageBeforeClosure: restoreStage,
+        },
+        { $set: { stage: restoreStage, stageBeforeClosure: null } },
+        { new: true, runValidators: true, session },
+      )
+
+      if (!updated) {
+        throw new HttpError('Deal changed before it could be reopened.', 409)
+      }
+
+      await DealActivity.create(
+        [
+          {
+            deal: updated._id,
+            actor: auth.userId,
+            type: 'DEAL_REOPENED',
+            fromStage: previousStage,
+            toStage: restoreStage,
+            reason: null,
+            note: null,
+            previousOwner: null,
+            newOwner: null,
+          },
+        ],
+        { session },
+      )
+      reopenedDeal = updated
+    })
+  } finally {
+    await session.endSession()
+  }
+
+  if (!reopenedDeal) {
+    throw new Error('Deal reopening transaction did not complete.')
+  }
+  return toSafeDeal(reopenedDeal)
 }
 
 export async function deleteDeal(dealId: string, auth: DealAuth): Promise<void> {

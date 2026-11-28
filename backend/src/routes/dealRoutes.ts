@@ -7,10 +7,12 @@ import {
   listDealCollaboratorRecords,
   listDealRecords,
   removeDealCollaboratorRecord,
+  reopenDealRecord,
   transitionDealStageRecord,
   updateDealRecord,
 } from '../controllers/dealController.ts'
 import { authenticate } from '../middleware/authenticate.ts'
+import { authorizeRoles } from '../middleware/authorize.ts'
 
 export const dealRoutes = Router()
 
@@ -24,6 +26,12 @@ dealRoutes.delete(
   removeDealCollaboratorRecord,
 )
 dealRoutes.get('/:dealId', authenticate, getDealRecord)
+dealRoutes.post(
+  '/:dealId/reopen',
+  authenticate,
+  authorizeRoles('MANAGER'),
+  reopenDealRecord,
+)
 dealRoutes.patch('/:dealId/stage', authenticate, transitionDealStageRecord)
 dealRoutes.patch('/:dealId', authenticate, updateDealRecord)
 dealRoutes.delete('/:dealId', authenticate, deleteDealRecord)

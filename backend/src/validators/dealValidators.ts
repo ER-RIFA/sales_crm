@@ -47,6 +47,8 @@ export const transitionDealStageSchema = z
   })
   .strict()
 
+export const reopenDealSchema = z.object({}).strict()
+
 export type CreateDealInput = z.infer<typeof createDealSchema>
 export type UpdateDealInput = z.infer<typeof updateDealSchema>
 export type TransitionDealStageInput = z.infer<typeof transitionDealStageSchema>

@@ -162,12 +162,13 @@ test('all Deal endpoints require authentication', async () => {
     request(app).get('/api/deals/not-a-deal-id'),
     request(app).patch('/api/deals/not-a-deal-id').send({}),
     request(app).patch('/api/deals/not-a-deal-id/stage').send({ stage: 'QUALIFIED' }),
+    request(app).post('/api/deals/not-a-deal-id/reopen').send({}),
     request(app).delete('/api/deals/not-a-deal-id'),
   ])
 
   assert.deepEqual(
     unauthenticatedRequests.map((response) => response.status),
-    [401, 401, 401, 401, 401, 401],
+    [401, 401, 401, 401, 401, 401, 401],
   )
 })
 
@@ -868,7 +869,7 @@ test('Deal stage transition matrix accepts every allowed forward transition', as
 
     assert.equal(response.status, 200, `${fromStage} -> ${toStage}`)
     assert.equal(response.body.deal.stage, toStage)
-    assert.equal(await DealActivity.countDocuments({ deal: deal._id }), 0)
+    assert.equal(await DealActivity.countDocuments({ deal: deal._id }), 1)
   }
 })
 
@@ -890,7 +891,391 @@ test('Deal stage transition matrix accepts every allowed backward transition wit
 
     assert.equal(response.status, 200, `${fromStage} -> ${toStage}`)
     assert.equal(response.body.deal.stage, toStage)
+    assert.equal(await DealActivity.countDocuments({ deal: deal._id }), 1)
   }
+})
+
+test('Forward Deal stage transitions record STAGE_CHANGED activities', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-stage-activity-forward@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+
+  const response = await request(app)
+    .patch(`/api/deals/${deal._id}/stage`)
+    .set('Authorization', `Bearer ${bearerToken(owner)}`)
+    .send({ stage: 'QUALIFIED' })
+
+  assert.equal(response.status, 200)
+  const activities = await DealActivity.find({ deal: deal._id })
+  assert.equal(activities.length, 1)
+  assert.equal(activities[0].deal.toString(), deal._id.toString())
+  assert.equal(activities[0].actor.toString(), owner._id.toString())
+  assert.equal(activities[0].type, 'STAGE_CHANGED')
+  assert.equal(activities[0].fromStage, 'NEW')
+  assert.equal(activities[0].toStage, 'QUALIFIED')
+  assert.equal(activities[0].reason, null)
+  assert.equal(activities[0].note, null)
+  assert.equal(activities[0].previousOwner, null)
+  assert.equal(activities[0].newOwner, null)
+})
+
+test('Backward Deal stage transitions record STAGE_MOVED_BACK activities and reason', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-stage-activity-backward-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-stage-activity-backward-owner@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'QUALIFIED')
+  const reason = 'Reassessing the opportunity'
+
+  const response = await request(app)
+    .patch(`/api/deals/${deal._id}/stage`)
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({ stage: 'NEW', reason })
+
+  assert.equal(response.status, 200)
+  const activities = await DealActivity.find({ deal: deal._id })
+  assert.equal(activities.length, 1)
+  assert.equal(activities[0].deal.toString(), deal._id.toString())
+  assert.equal(activities[0].actor.toString(), manager._id.toString())
+  assert.equal(activities[0].type, 'STAGE_MOVED_BACK')
+  assert.equal(activities[0].fromStage, 'QUALIFIED')
+  assert.equal(activities[0].toStage, 'NEW')
+  assert.equal(activities[0].reason, reason)
+  assert.equal(activities[0].note, null)
+  assert.equal(activities[0].previousOwner, null)
+  assert.equal(activities[0].newOwner, null)
+})
+
+test('Deal stage remains unchanged when stage activity persistence fails', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-stage-activity-failure@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  let response: Awaited<ReturnType<typeof request>>
+  await setCollectionValidator(DealActivity.collection.name, {
+    type: { $in: ['REJECTED_BY_TEST_VALIDATOR'] },
+  })
+  try {
+    response = await request(app)
+      .patch(`/api/deals/${deal._id}/stage`)
+      .set('Authorization', `Bearer ${bearerToken(owner)}`)
+      .send({ stage: 'QUALIFIED' })
+  } finally {
+    await setCollectionValidator(DealActivity.collection.name, {})
+  }
+
+  assert.equal(response.status, 500)
+  assert.equal((await Deal.findById(deal._id))?.stage, 'NEW')
+  assert.equal(await DealActivity.countDocuments({ deal: deal._id }), 0)
+})
+
+test('Failed Deal stage update does not create a stage activity', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-stage-update-failure@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  let response: Awaited<ReturnType<typeof request>>
+  await setCollectionValidator(Deal.collection.name, { stage: { $eq: 'NEW' } })
+  try {
+    response = await request(app)
+      .patch(`/api/deals/${deal._id}/stage`)
+      .set('Authorization', `Bearer ${bearerToken(owner)}`)
+      .send({ stage: 'QUALIFIED' })
+  } finally {
+    await setCollectionValidator(Deal.collection.name, {})
+  }
+
+  assert.equal(response.status, 500)
+  assert.equal((await Deal.findById(deal._id))?.stage, 'NEW')
+  assert.equal(await DealActivity.countDocuments({ deal: deal._id }), 0)
+})
+
+test('Managers reopen WON and LOST Deals to the stage stored before closure', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-reopen-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-reopen-owner@example.com')
+  const company = await createTestCompany(owner._id.toString())
+
+  for (const closedStage of ['WON', 'LOST'] as const) {
+    const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEGOTIATION')
+    const closed = await request(app)
+      .patch(`/api/deals/${deal._id}/stage`)
+      .set('Authorization', `Bearer ${bearerToken(manager)}`)
+      .send({ stage: closedStage })
+
+    assert.equal(closed.status, 200)
+    assert.equal(closed.body.deal.stage, closedStage)
+    assert.equal(closed.body.deal.stageBeforeClosure, 'NEGOTIATION')
+
+    const reopened = await request(app)
+      .post(`/api/deals/${deal._id}/reopen`)
+      .set('Authorization', `Bearer ${bearerToken(manager)}`)
+      .send({})
+
+    assert.equal(reopened.status, 200)
+    assert.equal(reopened.body.deal.stage, 'NEGOTIATION')
+    assert.equal(reopened.body.deal.stageBeforeClosure, null)
+
+    const stored = await Deal.findById(deal._id)
+    assert.ok(stored)
+    assert.equal(stored.stage, 'NEGOTIATION')
+    assert.equal(stored.stageBeforeClosure, null)
+
+    const activities = await DealActivity.find({
+      deal: deal._id,
+      type: 'DEAL_REOPENED',
+    })
+    assert.equal(activities.length, 1)
+    assert.equal(activities[0].deal.toString(), deal._id.toString())
+    assert.equal(activities[0].actor.toString(), manager._id.toString())
+    assert.equal(activities[0].fromStage, closedStage)
+    assert.equal(activities[0].toStage, 'NEGOTIATION')
+    assert.equal(activities[0].reason, null)
+    assert.equal(activities[0].note, null)
+    assert.equal(activities[0].previousOwner, null)
+    assert.equal(activities[0].newOwner, null)
+  }
+})
+
+test('Manager reopening restores the stored stage rather than a hardcoded destination', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-reopen-exact-stage-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-reopen-exact-stage-owner@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await Deal.create({
+    title: 'Closed Deal with stored prior stage',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: owner._id,
+    company: company._id,
+    stage: 'WON',
+    stageBeforeClosure: 'PROPOSAL',
+  })
+
+  const reopened = await request(app)
+    .post(`/api/deals/${deal._id}/reopen`)
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({})
+
+  assert.equal(reopened.status, 200)
+  assert.equal(reopened.body.deal.stage, 'PROPOSAL')
+  assert.equal(reopened.body.deal.stageBeforeClosure, null)
+  assert.equal((await Deal.findById(deal._id))?.stage, 'PROPOSAL')
+  const activity = await DealActivity.findOne({ deal: deal._id, type: 'DEAL_REOPENED' })
+  assert.ok(activity)
+  assert.equal(activity.toStage, 'PROPOSAL')
+})
+
+test('Only Managers can reopen Deals, including Deals they own or collaborate on', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-reopen-auth-owner@example.com')
+  const otherRep = await createTestUser('SALES_REP', 'deal-reopen-auth-other@example.com')
+  const viewRep = await createTestUser('SALES_REP', 'deal-reopen-auth-view@example.com')
+  const editRep = await createTestUser('SALES_REP', 'deal-reopen-auth-edit@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await Deal.create({
+    title: 'Manager-only reopen Deal',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: owner._id,
+    company: company._id,
+    stage: 'WON',
+    stageBeforeClosure: 'NEGOTIATION',
+  })
+  await DealCollaborator.create([
+    { deal: deal._id, salesRep: viewRep._id, permission: 'VIEW' },
+    { deal: deal._id, salesRep: editRep._id, permission: 'EDIT' },
+  ])
+
+  for (const user of [owner, otherRep, viewRep, editRep]) {
+    const response = await request(app)
+      .post(`/api/deals/${deal._id}/reopen`)
+      .set('Authorization', `Bearer ${bearerToken(user)}`)
+      .send({})
+
+    assert.equal(response.status, 403)
+  }
+
+  const stored = await Deal.findById(deal._id)
+  assert.ok(stored)
+  assert.equal(stored.stage, 'WON')
+  assert.equal(stored.stageBeforeClosure, 'NEGOTIATION')
+  assert.equal(await DealActivity.countDocuments({ deal: deal._id, type: 'DEAL_REOPENED' }), 0)
+})
+
+test('Reopening rejects non-closed Deals and client-supplied destinations', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-reopen-validation-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-reopen-validation-owner@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const nonClosedDeal = await createDealAtStage(
+    owner._id.toString(),
+    company._id.toString(),
+    'NEGOTIATION',
+  )
+
+  const nonClosed = await request(app)
+    .post(`/api/deals/${nonClosedDeal._id}/reopen`)
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({})
+  assert.equal(nonClosed.status, 400)
+  assert.equal((await Deal.findById(nonClosedDeal._id))?.stage, 'NEGOTIATION')
+
+  const closedDeal = await Deal.create({
+    title: 'Destination cannot be supplied',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: owner._id,
+    company: company._id,
+    stage: 'LOST',
+    stageBeforeClosure: 'NEGOTIATION',
+  })
+  const suppliedDestination = await request(app)
+    .post(`/api/deals/${closedDeal._id}/reopen`)
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({ stage: 'PROPOSAL' })
+
+  assert.equal(suppliedDestination.status, 400)
+  assert.equal((await Deal.findById(closedDeal._id))?.stage, 'LOST')
+  assert.equal(await DealActivity.countDocuments({ deal: closedDeal._id, type: 'DEAL_REOPENED' }), 0)
+})
+
+test('Reopening rejects missing, null, and invalid stored previous stages', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-reopen-invalid-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-reopen-invalid-owner@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const scenarios: Array<{ name: string; hasPreviousStage: boolean; previousStage?: unknown }> = [
+    { name: 'missing', hasPreviousStage: false },
+    { name: 'null', hasPreviousStage: true, previousStage: null },
+    { name: 'invalid', hasPreviousStage: true, previousStage: 'CLOSED' },
+    { name: 'closed', hasPreviousStage: true, previousStage: 'LOST' },
+  ]
+
+  for (const scenario of scenarios) {
+    const rawDeal = {
+      title: `Invalid reopen stage ${scenario.name}`,
+      value: mongoose.default.Types.Decimal128.fromString('10.00'),
+      expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+      ownerSalesRep: owner._id,
+      company: company._id,
+      stage: 'WON',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    }
+    if (scenario.hasPreviousStage) {
+      Object.assign(rawDeal, { stageBeforeClosure: scenario.previousStage })
+    }
+    const inserted = await mongoose.default.connection.collection('deals').insertOne(rawDeal)
+
+    const response = await request(app)
+      .post(`/api/deals/${inserted.insertedId}/reopen`)
+      .set('Authorization', `Bearer ${bearerToken(manager)}`)
+      .send({})
+
+    assert.equal(response.status, 400, scenario.name)
+    const stored = await mongoose.default.connection
+      .collection('deals')
+      .findOne({ _id: inserted.insertedId })
+    assert.ok(stored)
+    assert.equal(stored.stage, 'WON')
+    assert.equal(await DealActivity.countDocuments({ deal: inserted.insertedId }), 0)
+  }
+})
+
+test('Activity insertion failure rolls back Deal reopening', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-reopen-activity-failure-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-reopen-activity-failure-owner@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await Deal.create({
+    title: 'Reopen rollback Deal',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: owner._id,
+    company: company._id,
+    stage: 'WON',
+    stageBeforeClosure: 'NEGOTIATION',
+  })
+  let response: Awaited<ReturnType<typeof request>>
+  await setCollectionValidator(DealActivity.collection.name, {
+    type: { $in: ['REJECTED_BY_TEST_VALIDATOR'] },
+  })
+  try {
+    response = await request(app)
+      .post(`/api/deals/${deal._id}/reopen`)
+      .set('Authorization', `Bearer ${bearerToken(manager)}`)
+      .send({})
+  } finally {
+    await setCollectionValidator(DealActivity.collection.name, {})
+  }
+
+  assert.equal(response.status, 500)
+  const stored = await Deal.findById(deal._id)
+  assert.ok(stored)
+  assert.equal(stored.stage, 'WON')
+  assert.equal(stored.stageBeforeClosure, 'NEGOTIATION')
+  assert.equal(await DealActivity.countDocuments({ deal: deal._id }), 0)
+})
+
+test('Failed Deal reopening update does not create an activity', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-reopen-update-failure-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-reopen-update-failure-owner@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await Deal.create({
+    title: 'Reopen update failure Deal',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: owner._id,
+    company: company._id,
+    stage: 'LOST',
+    stageBeforeClosure: 'PROPOSAL',
+  })
+  let response: Awaited<ReturnType<typeof request>>
+  await setCollectionValidator(Deal.collection.name, { stage: { $eq: 'LOST' } })
+  try {
+    response = await request(app)
+      .post(`/api/deals/${deal._id}/reopen`)
+      .set('Authorization', `Bearer ${bearerToken(manager)}`)
+      .send({})
+  } finally {
+    await setCollectionValidator(Deal.collection.name, {})
+  }
+
+  assert.equal(response.status, 500)
+  const stored = await Deal.findById(deal._id)
+  assert.ok(stored)
+  assert.equal(stored.stage, 'LOST')
+  assert.equal(stored.stageBeforeClosure, 'PROPOSAL')
+  assert.equal(await DealActivity.countDocuments({ deal: deal._id }), 0)
+})
+
+test('Concurrent Deal reopening attempts create only one correct activity', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-reopen-concurrency-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-reopen-concurrency-owner@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await Deal.create({
+    title: 'Concurrent reopen Deal',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: owner._id,
+    company: company._id,
+    stage: 'WON',
+    stageBeforeClosure: 'PROPOSAL',
+  })
+  const authorization = `Bearer ${bearerToken(manager)}`
+
+  const [first, second] = await Promise.all([
+    request(app).post(`/api/deals/${deal._id}/reopen`).set('Authorization', authorization).send({}),
+    request(app).post(`/api/deals/${deal._id}/reopen`).set('Authorization', authorization).send({}),
+  ])
+
+  const successful = [first, second].filter((response) => response.status === 200)
+  const rejected = [first, second].filter((response) => response.status !== 200)
+  assert.equal(successful.length, 1)
+  assert.equal(rejected.length, 1)
+  assert.ok([400, 409].includes(rejected[0].status))
+
+  const stored = await Deal.findById(deal._id)
+  assert.ok(stored)
+  assert.equal(stored.stage, 'PROPOSAL')
+  assert.equal(stored.stageBeforeClosure, null)
+  const activities = await DealActivity.find({ deal: deal._id, type: 'DEAL_REOPENED' })
+  assert.equal(activities.length, 1)
+  assert.equal(activities[0].actor.toString(), manager._id.toString())
+  assert.equal(activities[0].fromStage, 'WON')
+  assert.equal(activities[0].toStage, 'PROPOSAL')
 })
 
 test('Deal stage transitions reject invalid moves and missing backward reasons', async () => {
@@ -1019,6 +1404,19 @@ test('Concurrent Deal stage transitions cannot overwrite a newer stage', async (
   assert.ok(storedDeal)
   assert.equal(storedDeal.stage, successful[0].body.deal.stage)
   assert.ok(['WON', 'PROPOSAL'].includes(storedDeal.stage))
+
+  const activities = await DealActivity.find({ deal: deal._id })
+  assert.equal(activities.length, 1)
+  assert.equal(activities[0].fromStage, 'NEGOTIATION')
+  assert.equal(activities[0].toStage, storedDeal.stage)
+  assert.equal(
+    activities[0].type,
+    storedDeal.stage === 'PROPOSAL' ? 'STAGE_MOVED_BACK' : 'STAGE_CHANGED',
+  )
+  assert.equal(
+    activities[0].reason,
+    storedDeal.stage === 'PROPOSAL' ? 'Reassessing the opportunity' : null,
+  )
 })
 
 test('Existing Deal documents without stage safely behave as NEW', async () => {

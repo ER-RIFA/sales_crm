@@ -8,11 +8,13 @@ import {
   listDealCollaborators,
   listDeals,
   removeDealCollaborator,
+  reopenDeal,
   transitionDealStage,
   updateDeal,
 } from '../services/dealService.ts'
 import {
   createDealSchema,
+  reopenDealSchema,
   transitionDealStageSchema,
   updateDealSchema,
 } from '../validators/dealValidators.ts'
@@ -92,6 +94,20 @@ export async function transitionDealStageRecord(
   }
 
   const deal = await transitionDealStage(getDealId(request), parsed.data, getAuth(request))
+  response.json({ deal })
+}
+
+export async function reopenDealRecord(request: Request, response: Response): Promise<void> {
+  const parsed = reopenDealSchema.safeParse(request.body ?? {})
+  if (!parsed.success) {
+    response.status(400).json({
+      error: 'Invalid Deal reopen request.',
+      details: validationDetails(parsed.error.issues),
+    })
+    return
+  }
+
+  const deal = await reopenDeal(getDealId(request), getAuth(request))
   response.json({ deal })
 }
 
