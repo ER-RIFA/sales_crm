@@ -74,13 +74,26 @@ Company. Existing Deals remain accessible after Company archival, and updates
 that do not change the Company remain allowed. Company archival does not
 modify or delete Deals.
 
+### Collaborator collections
+
+| Collection | Fields | Indexes |
+|------------|--------|---------|
+| `CompanyCollaborator` | Required `company` reference, required `salesRep` User reference, required `permission` enum (`VIEW` or `EDIT`), `createdAt`, `updatedAt` | Unique `{ company: 1, salesRep: 1 }`; lookup `{ salesRep: 1, company: 1 }` |
+| `DealCollaborator` | Required `deal` reference, required `salesRep` User reference, required `permission` enum (`VIEW` or `EDIT`), `createdAt`, `updatedAt` | Unique `{ deal: 1, salesRep: 1 }`; lookup `{ salesRep: 1, deal: 1 }` |
+
+These collections are the source of truth for membership; no collaborator
+arrays are embedded in Company or Deal documents. Only active Company
+collaborators can access a Company as non-Managers. Deal and Company
+collaboration are independent and do not cascade through the Deal's Company
+reference. Membership updates and duplicate prevention rely on transactions
+and the unique compound indexes. Database startup waits for both indexes.
+
 ## Planned models — not implemented
 
 - **DealActivity** — no collection or fields implemented.
 - **Alert** — no collection or fields implemented.
 
-Deal lifecycle/stages, collaborator relationships, activity history, and
-alerts have not been implemented.
+Deal lifecycle/stages, activity history, and alerts have not been implemented.
 
 ## Scaling considerations
 

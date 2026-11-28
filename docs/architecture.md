@@ -5,7 +5,7 @@
 - **Frontend:** React, TypeScript, Vite, and Tailwind CSS. It remains a small
   landing page and runs independently from the backend during development.
 - **Backend:** Node.js and Express 5 with TypeScript. It exposes health,
-  authentication, Company, and Deal REST endpoints.
+  authentication, Company, Deal, and collaborator REST endpoints.
 - **Database:** MongoDB Atlas, accessed through Mongoose. The backend reads its
   connection string from `MONGODB_URI` and does not listen for requests until
   MongoDB and the User email index are ready.
@@ -44,7 +44,7 @@ companies; inaccessible company IDs return 404.
 Archival is soft: only a Manager can set or clear `archivedAt`. It does not
 delete company data or cascade to other collections.
 
-## Deal access and Company relationship
+## Company and Deal collaboration
 
 The protected Deal endpoints are `POST /api/deals`, `GET /api/deals`,
 `GET /api/deals/:dealId`, `PATCH /api/deals/:dealId`, and
@@ -62,6 +62,22 @@ does not modify its Deals. Existing Deals remain accessible after archival,
 and unrelated Deal updates remain allowed; new or reassigned Company
 references to archived Companies are rejected.
 
+Company and Deal collaboration use independent `CompanyCollaborator` and
+`DealCollaborator` collections. Each membership references one resource and
+one Sales Rep, and stores a `VIEW` or `EDIT` permission. Owners and Managers
+manage membership; Managers have full access, VIEW collaborators can read, and
+EDIT collaborators can read and update ordinary business fields. Only Managers
+can transfer ownership, and only Deal owners or Managers can delete Deals.
+Transferring ownership removes the new owner’s existing collaborator record in
+the same transaction; former owners receive no implicit collaboration access.
+
+Company and Deal access checks are independent: Company collaboration does not
+grant access to its Deals, and Deal collaboration does not grant access to the
+associated Company. Non-Managers cannot access archived Companies, including
+through Company collaboration. Collaborator collections have unique
+resource/Sales Rep indexes, initialized before the application starts
+accepting requests.
+
 ## Running and configuration
 
 The frontend and backend run as separate npm workspaces for local development.
@@ -71,7 +87,6 @@ stored in this repository.
 
 ## Stage 3B boundary
 
-Company and Deal management are available through the backend API. Deal
-lifecycle/stages, collaborators, deal activity, alerts, analytics, CSV export,
-and a production login UI remain unimplemented. The frontend foundation is
-unchanged.
+Company, Deal, and collaborator management are available through the backend
+API. Deal lifecycle/stages, deal activity, alerts, analytics, CSV export, and a
+production login UI remain unimplemented. The frontend foundation is unchanged.

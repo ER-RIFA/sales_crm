@@ -114,6 +114,22 @@ Company tests.
 
 ### Deliberately deferred
 
-Deal lifecycle/stages, collaborators, activity history, search/filtering,
-sorting, pagination, bulk actions, CSV export, dashboards, and overdue alerts
-are not implemented in Stage 3B.
+Deal lifecycle/stages, activity history, search/filtering, sorting, pagination,
+bulk actions, CSV export, dashboards, and overdue alerts are not implemented in
+Stage 3B.
+
+## Stage 3C Collaborators
+
+### What was implemented
+
+Company and Deal collaboration use separate Mongoose relationship collections
+with `VIEW` and `EDIT` permissions, unique resource/Sales Rep indexes, and
+independent authorization. Owners and Managers manage membership; ownership
+transfers remove a new owner’s collaborator record transactionally, and Deal
+deletion removes associated Deal collaborators transactionally. Startup waits
+for the collaborator indexes before accepting requests.
+
+### Deliberately deferred
+
+Deal lifecycle/stages, activity history, search/filtering, sorting, pagination,
+bulk actions, CSV export, dashboards, and overdue alerts remain unimplemented.

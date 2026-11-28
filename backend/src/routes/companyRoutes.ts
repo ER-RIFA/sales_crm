@@ -1,9 +1,12 @@
 import { Router } from 'express'
 import {
+  addCompanyCollaboratorRecord,
   archiveCompanyRecord,
   createCompanyRecord,
   getCompanyRecord,
+  listCompanyCollaboratorRecords,
   listCompanyRecords,
+  removeCompanyCollaboratorRecord,
   restoreCompanyRecord,
   updateCompanyRecord,
 } from '../controllers/companyController.ts'
@@ -14,6 +17,13 @@ export const companyRoutes = Router()
 
 companyRoutes.post('/', authenticate, createCompanyRecord)
 companyRoutes.get('/', authenticate, listCompanyRecords)
+companyRoutes.get('/:companyId/collaborators', authenticate, listCompanyCollaboratorRecords)
+companyRoutes.post('/:companyId/collaborators', authenticate, addCompanyCollaboratorRecord)
+companyRoutes.delete(
+  '/:companyId/collaborators/:salesRepId',
+  authenticate,
+  removeCompanyCollaboratorRecord,
+)
 companyRoutes.get('/:companyId', authenticate, getCompanyRecord)
 companyRoutes.patch('/:companyId', authenticate, updateCompanyRecord)
 companyRoutes.post(

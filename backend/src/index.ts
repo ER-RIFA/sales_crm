@@ -9,8 +9,10 @@ async function startServer(): Promise<void> {
     app.listen(env.PORT, () => {
       console.log(`Backend listening on http://localhost:${env.PORT}`)
     })
-  } catch {
-    console.error('MongoDB connection failed. Check MONGODB_URI and Atlas network access.')
+  } catch (error) {
+    console.error(
+      error instanceof Error ? error.message : 'Backend startup failed during database initialization.',
+    )
     await mongoose.disconnect()
     process.exitCode = 1
   }

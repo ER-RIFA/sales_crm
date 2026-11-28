@@ -1,13 +1,17 @@
 import type { Request, Response } from 'express'
 import { HttpError } from '../errors/HttpError.ts'
 import {
+  addDealCollaborator,
   createDeal,
   deleteDeal,
   getDeal,
+  listDealCollaborators,
   listDeals,
+  removeDealCollaborator,
   updateDeal,
 } from '../services/dealService.ts'
 import { createDealSchema, updateDealSchema } from '../validators/dealValidators.ts'
+import { addCollaboratorSchema } from '../validators/collaboratorValidators.ts'
 
 function validationDetails(issues: Array<{ path: PropertyKey[]; message: string }>) {
   return issues.map((issue) => ({
@@ -71,5 +75,46 @@ export async function updateDealRecord(request: Request, response: Response): Pr
 
 export async function deleteDealRecord(request: Request, response: Response): Promise<void> {
   await deleteDeal(getDealId(request), getAuth(request))
+  response.sendStatus(204)
+}
+
+export async function listDealCollaboratorRecords(
+  request: Request,
+  response: Response,
+): Promise<void> {
+  const collaborators = await listDealCollaborators(getDealId(request), getAuth(request))
+  response.json({ collaborators })
+}
+
+export async function addDealCollaboratorRecord(
+  request: Request,
+  response: Response,
+): Promise<void> {
+  const parsed = addCollaboratorSchema.safeParse(request.body)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: 'Invalid collaborator details.',
+      details: validationDetails(parsed.error.issues),
+    })
+    return
+  }
+
+  const collaborator = await addDealCollaborator(
+    getDealId(request),
+    parsed.data,
+    getAuth(request),
+  )
+  response.status(201).json({ collaborator })
+}
+
+export async function removeDealCollaboratorRecord(
+  request: Request,
+  response: Response,
+): Promise<void> {
+  const { salesRepId } = request.params
+  if (typeof salesRepId !== 'string') {
+    throw new HttpError('Invalid Sales Rep ID.', 400)
+  }
+  await removeDealCollaborator(getDealId(request), salesRepId, getAuth(request))
   response.sendStatus(204)
 }

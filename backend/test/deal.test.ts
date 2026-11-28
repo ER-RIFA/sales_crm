@@ -2,13 +2,13 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { after, before, beforeEach, test } from 'node:test'
 import jwt from 'jsonwebtoken'
-import { MongoMemoryServer } from 'mongodb-memory-server'
+import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import request from 'supertest'
 
 const testJwtSecret = randomBytes(32).toString('hex')
 const testPassword = randomBytes(32).toString('base64url')
 
-let mongoServer: MongoMemoryServer
+let mongoServer: MongoMemoryReplSet
 let app: typeof import('../src/app.ts').app
 let User: typeof import('../src/models/User.ts').User
 let Company: typeof import('../src/models/Company.ts').Company
@@ -18,7 +18,7 @@ let mongoose: typeof import('mongoose')
 let bcrypt: typeof import('bcryptjs')
 
 before(async () => {
-  mongoServer = await MongoMemoryServer.create()
+  mongoServer = await MongoMemoryReplSet.create({ replSet: { count: 1 } })
   process.env.MONGODB_URI = mongoServer.getUri()
   process.env.JWT_SECRET = testJwtSecret
   process.env.JWT_EXPIRY = '3600'

@@ -96,3 +96,19 @@
   Deal updates remain possible.
 - **Why:** Decimal128 preserves monetary precision, while soft Company
   archival must not modify or destroy existing Deal records.
+
+## Decision 11 — Independent collaborator relationships
+
+- **Chose:** Store Company and Deal collaborator memberships in separate
+  `CompanyCollaborator` and `DealCollaborator` collections with `VIEW` or
+  `EDIT` permissions and unique resource/Sales Rep indexes.
+- **Chose:** Owners and Managers manage membership; Managers have full access,
+  VIEW collaborators can read, and EDIT collaborators can read and update
+  ordinary fields. Only Managers transfer ownership, and only Deal owners or
+  Managers delete Deals.
+- **Chose:** Collaborator access never cascades between Companies and Deals.
+  Non-Managers cannot access archived Companies.
+- **Why:** Separate relationships provide explicit access scope and prevent
+  accidental disclosure through the Company–Deal relationship. Transactions
+  keep ownership changes and Deal deletion consistent with relationship
+  cleanup; startup waits for unique indexes before serving requests.

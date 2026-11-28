@@ -52,8 +52,8 @@ The frontend and backend can also be started independently with
 
 - `npm run build` builds both workspaces.
 - `npm run lint` runs the frontend linter.
-- `npm run test:backend` runs backend authentication, Company, and Deal tests
-  using a temporary MongoDB instance.
+- `npm run test:backend` runs backend authentication, Company, Deal, and
+  collaborator tests using a temporary MongoDB replica set.
 
 ## Stage 2 backend setup
 
