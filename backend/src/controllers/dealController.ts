@@ -8,9 +8,14 @@ import {
   listDealCollaborators,
   listDeals,
   removeDealCollaborator,
+  transitionDealStage,
   updateDeal,
 } from '../services/dealService.ts'
-import { createDealSchema, updateDealSchema } from '../validators/dealValidators.ts'
+import {
+  createDealSchema,
+  transitionDealStageSchema,
+  updateDealSchema,
+} from '../validators/dealValidators.ts'
 import { addCollaboratorSchema } from '../validators/collaboratorValidators.ts'
 
 function validationDetails(issues: Array<{ path: PropertyKey[]; message: string }>) {
@@ -70,6 +75,23 @@ export async function updateDealRecord(request: Request, response: Response): Pr
   }
 
   const deal = await updateDeal(getDealId(request), parsed.data, getAuth(request))
+  response.json({ deal })
+}
+
+export async function transitionDealStageRecord(
+  request: Request,
+  response: Response,
+): Promise<void> {
+  const parsed = transitionDealStageSchema.safeParse(request.body)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: 'Invalid Deal stage transition.',
+      details: validationDetails(parsed.error.issues),
+    })
+    return
+  }
+
+  const deal = await transitionDealStage(getDealId(request), parsed.data, getAuth(request))
   response.json({ deal })
 }
 

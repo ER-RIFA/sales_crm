@@ -1,4 +1,5 @@
 import { model, Schema, type Document, type Types } from 'mongoose'
+import { DEAL_STAGES, type DealStage } from '../types/dealLifecycle.ts'
 
 export interface DealDocument extends Document {
   title: string
@@ -6,6 +7,8 @@ export interface DealDocument extends Document {
   expectedCloseDate: Date
   ownerSalesRep: Types.ObjectId
   company: Types.ObjectId
+  stage: DealStage
+  stageBeforeClosure: DealStage | null
   createdAt: Date
   updatedAt: Date
 }
@@ -25,11 +28,28 @@ const dealSchema = new Schema<DealDocument>(
       ref: 'Company',
       required: true,
     },
+    stage: {
+      type: String,
+      enum: DEAL_STAGES,
+      required: true,
+      default: 'NEW',
+    },
+    stageBeforeClosure: {
+      type: String,
+      enum: DEAL_STAGES,
+      default: null,
+      validate: {
+        validator: (value: unknown) =>
+          value === null || (typeof value === 'string' && DEAL_STAGES.includes(value as DealStage)),
+        message: 'stageBeforeClosure must be a valid Deal stage or null.',
+      },
+    },
   },
   { timestamps: true },
 )
 
 dealSchema.index({ ownerSalesRep: 1 })
 dealSchema.index({ company: 1 })
+dealSchema.index({ stage: 1 })
 
 export const Deal = model<DealDocument>('Deal', dealSchema)

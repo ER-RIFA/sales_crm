@@ -88,5 +88,6 @@ stored in this repository.
 ## Stage 3B boundary
 
 Company, Deal, and collaborator management are available through the backend
-API. Deal lifecycle/stages, deal activity, alerts, analytics, CSV export, and a
+API. Deal stage transitions and Deal creation activity are implemented; stage
+transition activity, Manager reopening, alerts, analytics, CSV export, and a
 production login UI remain unimplemented. The frontend foundation is unchanged.

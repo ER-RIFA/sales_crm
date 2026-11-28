@@ -1,5 +1,6 @@
 import { Types } from 'mongoose'
 import { z } from 'zod'
+import { DEAL_STAGES } from '../types/dealLifecycle.ts'
 
 const objectIdSchema = z.string().regex(/^[\da-f]{24}$/i)
 
@@ -39,5 +40,13 @@ export const updateDealSchema = z
   .strict()
   .refine((deal) => Object.keys(deal).length > 0, 'At least one field is required.')
 
+export const transitionDealStageSchema = z
+  .object({
+    stage: z.enum(DEAL_STAGES),
+    reason: z.string().optional(),
+  })
+  .strict()
+
 export type CreateDealInput = z.infer<typeof createDealSchema>
 export type UpdateDealInput = z.infer<typeof updateDealSchema>
+export type TransitionDealStageInput = z.infer<typeof transitionDealStageSchema>

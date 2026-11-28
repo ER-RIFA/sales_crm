@@ -7,6 +7,7 @@ import {
   listDealCollaboratorRecords,
   listDealRecords,
   removeDealCollaboratorRecord,
+  transitionDealStageRecord,
   updateDealRecord,
 } from '../controllers/dealController.ts'
 import { authenticate } from '../middleware/authenticate.ts'
@@ -23,5 +24,6 @@ dealRoutes.delete(
   removeDealCollaboratorRecord,
 )
 dealRoutes.get('/:dealId', authenticate, getDealRecord)
+dealRoutes.patch('/:dealId/stage', authenticate, transitionDealStageRecord)
 dealRoutes.patch('/:dealId', authenticate, updateDealRecord)
 dealRoutes.delete('/:dealId', authenticate, deleteDealRecord)

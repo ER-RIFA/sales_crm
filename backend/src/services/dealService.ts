@@ -1,12 +1,23 @@
 import mongoose, { Types, type ClientSession } from 'mongoose'
 import { Company } from '../models/Company.ts'
 import { Deal, type DealDocument } from '../models/Deal.ts'
+import { DealActivity } from '../models/DealActivity.ts'
 import { DealCollaborator } from '../models/DealCollaborator.ts'
 import { User, type UserRole } from '../models/User.ts'
 import { HttpError } from '../errors/HttpError.ts'
 import type { SafeCollaborator } from '../types/collaboration.ts'
+import {
+  DEAL_STAGES,
+  type DealStage,
+  type DealStageTransitionError,
+  validateDealStageTransition,
+} from '../types/dealLifecycle.ts'
 import type { AddCollaboratorInput } from '../validators/collaboratorValidators.ts'
-import type { CreateDealInput, UpdateDealInput } from '../validators/dealValidators.ts'
+import type {
+  CreateDealInput,
+  TransitionDealStageInput,
+  UpdateDealInput,
+} from '../validators/dealValidators.ts'
 
 interface DealAuth {
   userId: string
@@ -20,8 +31,24 @@ export interface SafeDeal {
   expectedCloseDate: Date
   ownerSalesRepId: string
   companyId: string
+  stage: DealStage
+  stageBeforeClosure: DealStage | null
   createdAt: Date
   updatedAt: Date
+}
+
+function effectiveStage(stage: unknown): DealStage {
+  return typeof stage === 'string' &&
+    DEAL_STAGES.includes(stage as DealStage)
+    ? (stage as DealStage)
+    : 'NEW'
+}
+
+function effectiveStageBeforeClosure(stage: unknown): DealStage | null {
+  return typeof stage === 'string' &&
+    DEAL_STAGES.includes(stage as DealStage)
+    ? (stage as DealStage)
+    : null
 }
 
 function toSafeDeal(deal: DealDocument): SafeDeal {
@@ -32,6 +59,8 @@ function toSafeDeal(deal: DealDocument): SafeDeal {
     expectedCloseDate: deal.expectedCloseDate,
     ownerSalesRepId: deal.ownerSalesRep.toString(),
     companyId: deal.company.toString(),
+    stage: effectiveStage(deal.stage),
+    stageBeforeClosure: effectiveStageBeforeClosure(deal.stageBeforeClosure),
     createdAt: deal.createdAt,
     updatedAt: deal.updatedAt,
   }
@@ -166,17 +195,51 @@ export async function createDeal(
     ownerSalesRepId = auth.userId
   }
 
-  const ownerSalesRep = await findSalesRep(ownerSalesRepId)
-  const company = await findAvailableCompany(input.companyId, auth)
-  const deal = await Deal.create({
-    title: input.title,
-    value: decimal128(input.value),
-    expectedCloseDate: input.expectedCloseDate,
-    ownerSalesRep,
-    company,
-  })
+  const session = await mongoose.startSession()
+  let createdDeal: DealDocument | undefined
+  try {
+    await session.withTransaction(async () => {
+      const ownerSalesRep = await findSalesRep(ownerSalesRepId, session)
+      const company = await findAvailableCompany(input.companyId, auth, session)
+      const [deal] = await Deal.create(
+        [
+          {
+            title: input.title,
+            value: decimal128(input.value),
+            expectedCloseDate: input.expectedCloseDate,
+            ownerSalesRep,
+            company,
+          },
+        ],
+        { session },
+      )
 
-  return toSafeDeal(deal)
+      await DealActivity.create(
+        [
+          {
+            deal: deal._id,
+            actor: auth.userId,
+            type: 'DEAL_CREATED',
+            fromStage: null,
+            toStage: 'NEW',
+            reason: null,
+            note: null,
+            previousOwner: null,
+            newOwner: deal.ownerSalesRep,
+          },
+        ],
+        { session },
+      )
+      createdDeal = deal
+    })
+  } finally {
+    await session.endSession()
+  }
+
+  if (!createdDeal) {
+    throw new Error('Deal creation transaction did not complete.')
+  }
+  return toSafeDeal(createdDeal)
 }
 
 export async function updateDeal(
@@ -253,6 +316,44 @@ export async function updateDeal(
 
   await deal.save()
   return toSafeDeal(deal)
+}
+
+const stageTransitionErrorMessages: Record<DealStageTransitionError, string> = {
+  INVALID_STAGE: 'Invalid Deal stage.',
+  SAME_STAGE: 'Deal is already in the requested stage.',
+  CLOSED_STAGE: 'WON and LOST Deals cannot change stages.',
+  NOT_ALLOWED: 'Deal stage transition is not allowed.',
+  REASON_REQUIRED: 'A non-empty reason is required to move a Deal backward.',
+}
+
+export async function transitionDealStage(
+  dealId: string,
+  input: TransitionDealStageInput,
+  auth: DealAuth,
+): Promise<SafeDeal> {
+  const deal = await findAccessibleDeal(dealId, auth, 'EDIT')
+  const previousStage = deal.stage
+  const transition = validateDealStageTransition(previousStage, input.stage, input.reason)
+
+  if (!transition.valid) {
+    throw new HttpError(stageTransitionErrorMessages[transition.error], 400)
+  }
+
+  const currentStageFilter =
+    previousStage === 'NEW'
+      ? { $or: [{ stage: 'NEW' }, { stage: { $exists: false } }] }
+      : { stage: previousStage }
+  const updatedDeal = await Deal.findOneAndUpdate(
+    { _id: deal._id, ...currentStageFilter },
+    { $set: { stage: input.stage } },
+    { new: true, runValidators: true },
+  )
+
+  if (!updatedDeal) {
+    throw new HttpError('Deal stage changed before the transition could be applied.', 409)
+  }
+
+  return toSafeDeal(updatedDeal)
 }
 
 export async function deleteDeal(dealId: string, auth: DealAuth): Promise<void> {

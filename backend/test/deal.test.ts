@@ -4,6 +4,8 @@ import { after, before, beforeEach, test } from 'node:test'
 import jwt from 'jsonwebtoken'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import request from 'supertest'
+import type { DealStage } from '../src/types/dealLifecycle.ts'
+import { validateDealStageTransition } from '../src/types/dealLifecycle.ts'
 
 const testJwtSecret = randomBytes(32).toString('hex')
 const testPassword = randomBytes(32).toString('base64url')
@@ -13,6 +15,8 @@ let app: typeof import('../src/app.ts').app
 let User: typeof import('../src/models/User.ts').User
 let Company: typeof import('../src/models/Company.ts').Company
 let Deal: typeof import('../src/models/Deal.ts').Deal
+let DealActivity: typeof import('../src/models/DealActivity.ts').DealActivity
+let DealCollaborator: typeof import('../src/models/DealCollaborator.ts').DealCollaborator
 let connectToDatabase: typeof import('../src/database.ts').connectToDatabase
 let mongoose: typeof import('mongoose')
 let bcrypt: typeof import('bcryptjs')
@@ -23,19 +27,30 @@ before(async () => {
   process.env.JWT_SECRET = testJwtSecret
   process.env.JWT_EXPIRY = '3600'
 
-  const [appModule, databaseModule, userModule, companyModule, dealModule] =
-    await Promise.all([
-      import('../src/app.ts'),
-      import('../src/database.ts'),
-      import('../src/models/User.ts'),
-      import('../src/models/Company.ts'),
-      import('../src/models/Deal.ts'),
-    ])
+  const [
+    appModule,
+    databaseModule,
+    userModule,
+    companyModule,
+    dealModule,
+    dealActivityModule,
+    dealCollaboratorModule,
+  ] = await Promise.all([
+    import('../src/app.ts'),
+    import('../src/database.ts'),
+    import('../src/models/User.ts'),
+    import('../src/models/Company.ts'),
+    import('../src/models/Deal.ts'),
+    import('../src/models/DealActivity.ts'),
+    import('../src/models/DealCollaborator.ts'),
+  ])
   app = appModule.app
   connectToDatabase = databaseModule.connectToDatabase
   User = userModule.User
   Company = companyModule.Company
   Deal = dealModule.Deal
+  DealActivity = dealActivityModule.DealActivity
+  DealCollaborator = dealCollaboratorModule.DealCollaborator
   mongoose = await import('mongoose')
   bcrypt = await import('bcryptjs')
   await connectToDatabase()
@@ -44,6 +59,7 @@ before(async () => {
 })
 
 beforeEach(async () => {
+  await DealCollaborator.deleteMany({})
   await Deal.deleteMany({})
   await Company.deleteMany({})
   await User.deleteMany({})
@@ -88,6 +104,30 @@ async function createTestCompany(
   })
 }
 
+async function createDealAtStage(
+  ownerSalesRepId: string,
+  companyId: string,
+  stage: DealStage,
+) {
+  return Deal.create({
+    title: 'Stage transition test Deal',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: ownerSalesRepId,
+    company: companyId,
+    stage,
+  })
+}
+
+async function setCollectionValidator(
+  collectionName: string,
+  validator: Record<string, unknown>,
+): Promise<void> {
+  const database = mongoose.default.connection.db
+  assert.ok(database)
+  await database.command({ collMod: collectionName, validator })
+}
+
 function dealDetails(companyId: string) {
   return {
     title: 'Annual renewal',
@@ -104,6 +144,8 @@ function assertSafeDealResponse(deal: Record<string, unknown>): void {
     'expectedCloseDate',
     'id',
     'ownerSalesRepId',
+    'stage',
+    'stageBeforeClosure',
     'title',
     'updatedAt',
     'value',
@@ -119,12 +161,13 @@ test('all Deal endpoints require authentication', async () => {
     request(app).get('/api/deals'),
     request(app).get('/api/deals/not-a-deal-id'),
     request(app).patch('/api/deals/not-a-deal-id').send({}),
+    request(app).patch('/api/deals/not-a-deal-id/stage').send({ stage: 'QUALIFIED' }),
     request(app).delete('/api/deals/not-a-deal-id'),
   ])
 
   assert.deepEqual(
     unauthenticatedRequests.map((response) => response.status),
-    [401, 401, 401, 401, 401],
+    [401, 401, 401, 401, 401, 401],
   )
 })
 
@@ -294,6 +337,76 @@ test('Sales Reps own created Deals and Managers can assign valid owners', async 
   assert.equal(repCannotTransfer.status, 403)
   assert.equal(managerCanTransfer.status, 200)
   assert.equal(managerCanTransfer.body.deal.ownerSalesRepId, otherOwner._id.toString())
+})
+
+test('Deal creation records exactly one DEAL_CREATED activity with the authenticated actor', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-activity-create-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-activity-create-owner@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const created = await request(app)
+    .post('/api/deals')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({
+      ...dealDetails(company._id.toString()),
+      ownerSalesRepId: owner._id.toString(),
+    })
+
+  assert.equal(created.status, 201)
+  const activities = await DealActivity.find({ deal: created.body.deal.id })
+  assert.equal(activities.length, 1)
+  assert.equal(activities[0].deal.toString(), created.body.deal.id)
+  assert.equal(activities[0].actor.toString(), manager._id.toString())
+  assert.equal(activities[0].type, 'DEAL_CREATED')
+  assert.equal(activities[0].fromStage, null)
+  assert.equal(activities[0].toStage, 'NEW')
+  assert.equal(activities[0].reason, null)
+  assert.equal(activities[0].note, null)
+  assert.equal(activities[0].previousOwner, null)
+  assert.equal(activities[0].newOwner.toString(), owner._id.toString())
+})
+
+test('Deal creation rolls back when DEAL_CREATED activity persistence fails', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-activity-rollback-owner@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const responsePromise = (async () => {
+    await setCollectionValidator(DealActivity.collection.name, {
+      type: { $in: ['REJECTED_BY_TEST_VALIDATOR'] },
+    })
+    try {
+      return await request(app)
+        .post('/api/deals')
+        .set('Authorization', `Bearer ${bearerToken(owner)}`)
+        .send(dealDetails(company._id.toString()))
+    } finally {
+      await setCollectionValidator(DealActivity.collection.name, {})
+    }
+  })()
+  const response = await responsePromise
+
+  assert.equal(response.status, 500)
+  assert.equal(await Deal.countDocuments({ ownerSalesRep: owner._id }), 0)
+  assert.equal(await DealActivity.countDocuments({ actor: owner._id }), 0)
+})
+
+test('Deal creation failure does not create a DEAL_CREATED activity', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-activity-deal-failure-owner@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  let response: Awaited<ReturnType<typeof request>>
+  await setCollectionValidator(Deal.collection.name, {
+    title: { $in: ['REJECTED_BY_TEST_VALIDATOR'] },
+  })
+  try {
+    response = await request(app)
+      .post('/api/deals')
+      .set('Authorization', `Bearer ${bearerToken(owner)}`)
+      .send(dealDetails(company._id.toString()))
+  } finally {
+    await setCollectionValidator(Deal.collection.name, {})
+  }
+
+  assert.equal(response.status, 500)
+  assert.equal(await Deal.countDocuments({ ownerSalesRep: owner._id }), 0)
+  assert.equal(await DealActivity.countDocuments({ actor: owner._id }), 0)
 })
 
 test('Managers access all Deals while Sales Reps access only their own', async () => {
@@ -696,4 +809,466 @@ test('Owners and Managers can delete Deals after Company archival', async () => 
   assert.equal(ownerDelete.status, 204)
   assert.equal(managerDelete.status, 204)
   assert.equal(await Deal.countDocuments(), 0)
+})
+
+test('Deal lifecycle foundation adds safe NEW defaults without exposing lifecycle input', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-lifecycle-default@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const authorization = `Bearer ${bearerToken(owner)}`
+
+  const created = await request(app)
+    .post('/api/deals')
+    .set('Authorization', authorization)
+    .send(dealDetails(company._id.toString()))
+
+  assert.equal(created.status, 201)
+  assert.equal(created.body.deal.stage, 'NEW')
+  assert.equal(created.body.deal.stageBeforeClosure, null)
+
+  const createdWithStage = await request(app)
+    .post('/api/deals')
+    .set('Authorization', authorization)
+    .send({ ...dealDetails(company._id.toString()), stage: 'WON' })
+  const createdWithStageBeforeClosure = await request(app)
+    .post('/api/deals')
+    .set('Authorization', authorization)
+    .send({ ...dealDetails(company._id.toString()), stageBeforeClosure: 'NEGOTIATION' })
+  const patchedStage = await request(app)
+    .patch(`/api/deals/${created.body.deal.id}`)
+    .set('Authorization', authorization)
+    .send({ stage: 'PROPOSAL' })
+  const patchedStageBeforeClosure = await request(app)
+    .patch(`/api/deals/${created.body.deal.id}`)
+    .set('Authorization', authorization)
+    .send({ stageBeforeClosure: 'QUALIFIED' })
+
+  assert.equal(createdWithStage.status, 400)
+  assert.equal(createdWithStageBeforeClosure.status, 400)
+  assert.equal(patchedStage.status, 400)
+  assert.equal(patchedStageBeforeClosure.status, 400)
+})
+
+test('Deal stage transition matrix accepts every allowed forward transition', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-stage-forward@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const transitions: Array<[DealStage, DealStage]> = [
+    ['NEW', 'QUALIFIED'],
+    ['QUALIFIED', 'PROPOSAL'],
+    ['PROPOSAL', 'NEGOTIATION'],
+    ['NEGOTIATION', 'WON'],
+    ['NEGOTIATION', 'LOST'],
+  ]
+
+  for (const [fromStage, toStage] of transitions) {
+    const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), fromStage)
+    const response = await request(app)
+      .patch(`/api/deals/${deal._id}/stage`)
+      .set('Authorization', `Bearer ${bearerToken(owner)}`)
+      .send({ stage: toStage })
+
+    assert.equal(response.status, 200, `${fromStage} -> ${toStage}`)
+    assert.equal(response.body.deal.stage, toStage)
+    assert.equal(await DealActivity.countDocuments({ deal: deal._id }), 0)
+  }
+})
+
+test('Deal stage transition matrix accepts every allowed backward transition with a reason', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-stage-backward@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const transitions: Array<[DealStage, DealStage]> = [
+    ['QUALIFIED', 'NEW'],
+    ['PROPOSAL', 'QUALIFIED'],
+    ['NEGOTIATION', 'PROPOSAL'],
+  ]
+
+  for (const [fromStage, toStage] of transitions) {
+    const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), fromStage)
+    const response = await request(app)
+      .patch(`/api/deals/${deal._id}/stage`)
+      .set('Authorization', `Bearer ${bearerToken(owner)}`)
+      .send({ stage: toStage, reason: 'Reassessing the opportunity' })
+
+    assert.equal(response.status, 200, `${fromStage} -> ${toStage}`)
+    assert.equal(response.body.deal.stage, toStage)
+  }
+})
+
+test('Deal stage transitions reject invalid moves and missing backward reasons', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-stage-invalid@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const attempts: Array<{
+    from: DealStage
+    to: string
+    reason?: string
+  }> = [
+    { from: 'QUALIFIED', to: 'NEW' },
+    { from: 'QUALIFIED', to: 'NEW', reason: '' },
+    { from: 'QUALIFIED', to: 'NEW', reason: ' \t ' },
+    { from: 'NEW', to: 'PROPOSAL' },
+    { from: 'PROPOSAL', to: 'NEW', reason: 'Non-adjacent move' },
+    { from: 'NEW', to: 'NEW' },
+    { from: 'WON', to: 'LOST' },
+    { from: 'LOST', to: 'NEGOTIATION' },
+    { from: 'NEW', to: 'UNSUPPORTED' },
+  ]
+
+  for (const attempt of attempts) {
+    const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), attempt.from)
+    const body: { stage: string; reason?: string } = { stage: attempt.to }
+    if ('reason' in attempt) {
+      body.reason = attempt.reason
+    }
+    const response = await request(app)
+      .patch(`/api/deals/${deal._id}/stage`)
+      .set('Authorization', `Bearer ${bearerToken(owner)}`)
+      .send(body)
+
+    assert.equal(response.status, 400, `${attempt.from} -> ${attempt.to}`)
+    const unchanged = await Deal.findById(deal._id)
+    assert.ok(unchanged)
+    assert.equal(unchanged.stage, attempt.from)
+  }
+})
+
+test('Deal stage transition validation rejects unsupported source stages', () => {
+  assert.deepEqual(validateDealStageTransition('UNSUPPORTED', 'NEW'), {
+    valid: false,
+    error: 'INVALID_STAGE',
+  })
+})
+
+test('Deal stage transitions preserve edit authorization and ordinary terminal-stage edits', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-stage-access-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-stage-access-owner@example.com')
+  const otherOwner = await createTestUser('SALES_REP', 'deal-stage-access-other@example.com')
+  const viewer = await createTestUser('SALES_REP', 'deal-stage-access-viewer@example.com')
+  const editor = await createTestUser('SALES_REP', 'deal-stage-access-editor@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  await DealCollaborator.create([
+    { deal: deal._id, salesRep: viewer._id, permission: 'VIEW' },
+    { deal: deal._id, salesRep: editor._id, permission: 'EDIT' },
+  ])
+
+  const managerTransition = await request(app)
+    .patch(`/api/deals/${deal._id}/stage`)
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({ stage: 'QUALIFIED' })
+  const ownerTransition = await request(app)
+    .patch(`/api/deals/${deal._id}/stage`)
+    .set('Authorization', `Bearer ${bearerToken(owner)}`)
+    .send({ stage: 'PROPOSAL' })
+  const editorTransition = await request(app)
+    .patch(`/api/deals/${deal._id}/stage`)
+    .set('Authorization', `Bearer ${bearerToken(editor)}`)
+    .send({ stage: 'QUALIFIED', reason: 'Returning for qualification' })
+  const viewerTransition = await request(app)
+    .patch(`/api/deals/${deal._id}/stage`)
+    .set('Authorization', `Bearer ${bearerToken(viewer)}`)
+    .send({ stage: 'PROPOSAL' })
+  const unrelatedTransition = await request(app)
+    .patch(`/api/deals/${deal._id}/stage`)
+    .set('Authorization', `Bearer ${bearerToken(otherOwner)}`)
+    .send({ stage: 'PROPOSAL' })
+
+  assert.equal(managerTransition.status, 200)
+  assert.equal(ownerTransition.status, 200)
+  assert.equal(editorTransition.status, 200)
+  assert.equal(viewerTransition.status, 403)
+  assert.equal(unrelatedTransition.status, 404)
+  assert.equal((await Deal.findById(deal._id))?.stage, 'QUALIFIED')
+
+  for (const stage of ['WON', 'LOST'] as const) {
+    const terminalDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), stage)
+    const updated = await request(app)
+      .patch(`/api/deals/${terminalDeal._id}`)
+      .set('Authorization', `Bearer ${bearerToken(owner)}`)
+      .send({ title: `Edited while ${stage}` })
+
+    assert.equal(updated.status, 200)
+    assert.equal(updated.body.deal.stage, stage)
+    assert.equal(updated.body.deal.title, `Edited while ${stage}`)
+  }
+})
+
+test('Concurrent Deal stage transitions cannot overwrite a newer stage', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-stage-concurrency@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEGOTIATION')
+  const authorization = `Bearer ${bearerToken(owner)}`
+
+  const [closeDeal, moveBackward] = await Promise.all([
+    request(app)
+      .patch(`/api/deals/${deal._id}/stage`)
+      .set('Authorization', authorization)
+      .send({ stage: 'WON' }),
+    request(app)
+      .patch(`/api/deals/${deal._id}/stage`)
+      .set('Authorization', authorization)
+      .send({ stage: 'PROPOSAL', reason: 'Reassessing the opportunity' }),
+  ])
+
+  const responses = [closeDeal, moveBackward]
+  const successful = responses.filter((response) => response.status === 200)
+  const rejected = responses.filter((response) => response.status !== 200)
+  assert.equal(successful.length, 1)
+  assert.equal(rejected.length, 1)
+  assert.ok([400, 409].includes(rejected[0].status))
+
+  const storedDeal = await Deal.findById(deal._id)
+  assert.ok(storedDeal)
+  assert.equal(storedDeal.stage, successful[0].body.deal.stage)
+  assert.ok(['WON', 'PROPOSAL'].includes(storedDeal.stage))
+})
+
+test('Existing Deal documents without stage safely behave as NEW', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-lifecycle-existing@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const inserted = await mongoose.default.connection.collection('deals').insertOne({
+    title: 'Legacy deal',
+    value: mongoose.default.Types.Decimal128.fromString('99.2500'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: owner._id,
+    company: company._id,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  })
+
+  const raw = await mongoose.default.connection.collection('deals').findOne({ _id: inserted.insertedId })
+  assert.ok(raw)
+  assert.equal('stage' in raw, false)
+
+  const detail = await request(app)
+    .get(`/api/deals/${inserted.insertedId.toString()}`)
+    .set('Authorization', `Bearer ${bearerToken(owner)}`)
+
+  assert.equal(detail.status, 200)
+  assert.equal(detail.body.deal.stage, 'NEW')
+  assert.equal(detail.body.deal.stageBeforeClosure, null)
+
+  const stored = await Deal.findById(inserted.insertedId)
+  assert.ok(stored)
+  assert.equal(stored.stage, 'NEW')
+  assert.equal(stored.stageBeforeClosure, null)
+})
+
+test('Invalid lifecycle model values are rejected', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-lifecycle-invalid@example.com')
+  const company = await createTestCompany(owner._id.toString())
+
+  const invalidStage = new Deal({
+    title: 'Invalid stage',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: owner._id,
+    company: company._id,
+    stage: 'CLOSED' as never,
+  })
+  const invalidStageBeforeClosure = new Deal({
+    title: 'Invalid pre-close stage',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: owner._id,
+    company: company._id,
+    stage: 'NEW',
+    stageBeforeClosure: 'CLOSED' as never,
+  })
+
+  await assert.rejects(() => invalidStage.validate())
+  await assert.rejects(() => invalidStageBeforeClosure.validate())
+})
+
+test('DealActivity records can be created with nullable optional fields and no updatedAt', async () => {
+  const actor = await createTestUser('SALES_REP', 'activity-create@example.com')
+  const company = await createTestCompany(actor._id.toString())
+  const deal = await Deal.create({
+    title: 'Activity creation deal',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: actor._id,
+    company: company._id,
+  })
+
+  const activity = await DealActivity.create({
+    deal: deal._id,
+    actor: actor._id,
+    type: 'DEAL_CREATED',
+  })
+
+  assert.equal(activity.deal.toString(), deal._id.toString())
+  assert.equal(activity.actor.toString(), actor._id.toString())
+  assert.equal(activity.type, 'DEAL_CREATED')
+  assert.equal(activity.fromStage, null)
+  assert.equal(activity.toStage, null)
+  assert.equal(activity.reason, null)
+  assert.equal(activity.note, null)
+  assert.equal(activity.previousOwner, null)
+  assert.equal(activity.newOwner, null)
+  assert.ok(activity.createdAt instanceof Date)
+  assert.equal('updatedAt' in activity.toObject(), false)
+})
+
+test('DealActivity requires Deal, actor, and a valid event type', async () => {
+  const missingRequired = new DealActivity({}).validate()
+  await assert.rejects(missingRequired, (error: unknown) => {
+    assert.ok(error instanceof mongoose.default.Error.ValidationError)
+    assert.ok(error.errors.deal)
+    assert.ok(error.errors.actor)
+    assert.ok(error.errors.type)
+    return true
+  })
+
+  const invalidType = new DealActivity({
+    deal: new mongoose.default.Types.ObjectId(),
+    actor: new mongoose.default.Types.ObjectId(),
+    type: 'INVALID_EVENT' as never,
+  }).validate()
+  await assert.rejects(invalidType)
+})
+
+test('DealActivity rejects invalid fromStage and toStage values', async () => {
+  const invalidFromStage = new DealActivity({
+    deal: new mongoose.default.Types.ObjectId(),
+    actor: new mongoose.default.Types.ObjectId(),
+    type: 'STAGE_CHANGED',
+    fromStage: 'CLOSED' as never,
+    toStage: 'QUALIFIED',
+  }).validate()
+  const invalidToStage = new DealActivity({
+    deal: new mongoose.default.Types.ObjectId(),
+    actor: new mongoose.default.Types.ObjectId(),
+    type: 'STAGE_CHANGED',
+    fromStage: 'NEW',
+    toStage: 'CLOSED' as never,
+  }).validate()
+
+  await assert.rejects(invalidFromStage)
+  await assert.rejects(invalidToStage)
+})
+
+test('DealActivity rejects update and delete operations', async () => {
+  const actor = await createTestUser('SALES_REP', 'activity-update-delete@example.com')
+  const company = await createTestCompany(actor._id.toString())
+  const deal = await Deal.create({
+    title: 'Activity immutable deal',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: actor._id,
+    company: company._id,
+  })
+  const activity = await DealActivity.create({
+    deal: deal._id,
+    actor: actor._id,
+    type: 'NOTE_ADDED',
+    note: 'Original note',
+  })
+
+  await assert.rejects(() =>
+    DealActivity.updateOne({ _id: activity._id }, { $set: { note: 'Changed note' } }),
+  )
+  await assert.rejects(() => DealActivity.deleteOne({ _id: activity._id }))
+  await assert.rejects(() => activity.deleteOne())
+  await assert.rejects(() => activity.updateOne({ $set: { note: 'Changed note' } }))
+  assert.equal(await DealActivity.countDocuments({ _id: activity._id }), 1)
+})
+
+test('DealActivity rejects saving changes to a persisted document', async () => {
+  const actor = await createTestUser('SALES_REP', 'activity-save@example.com')
+  const company = await createTestCompany(actor._id.toString())
+  const deal = await Deal.create({
+    title: 'Activity save protection deal',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: actor._id,
+    company: company._id,
+  })
+  const created = await DealActivity.create({
+    deal: deal._id,
+    actor: actor._id,
+    type: 'NOTE_ADDED',
+    note: 'Original note',
+  })
+  const persisted = await DealActivity.findById(created._id)
+  assert.ok(persisted)
+
+  persisted.note = 'Changed note'
+  await assert.rejects(() => persisted.save())
+
+  const stored = await DealActivity.findById(created._id)
+  assert.ok(stored)
+  assert.equal(stored.note, 'Original note')
+})
+
+test('DealActivity rejects replacement and bulk-write mutation paths', async () => {
+  const actor = await createTestUser('SALES_REP', 'activity-replace-bulk@example.com')
+  const company = await createTestCompany(actor._id.toString())
+  const deal = await Deal.create({
+    title: 'Activity replacement deal',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: actor._id,
+    company: company._id,
+  })
+  const activity = await DealActivity.create({
+    deal: deal._id,
+    actor: actor._id,
+    type: 'NOTE_ADDED',
+    note: 'Original note',
+  })
+
+  await assert.rejects(() =>
+    DealActivity.replaceOne(
+      { _id: activity._id },
+      { deal: deal._id, actor: actor._id, type: 'NOTE_ADDED', note: 'Replacement' },
+    ),
+  )
+  await assert.rejects(() =>
+    DealActivity.bulkWrite([
+      { updateOne: { filter: { _id: activity._id }, update: { $set: { note: 'Bulk update' } } } },
+    ]),
+  )
+  assert.equal(await DealActivity.findById(activity._id).then((record) => record?.note), 'Original note')
+})
+
+test('DealActivity can be retrieved chronologically for a Deal', async () => {
+  const actor = await createTestUser('SALES_REP', 'activity-chronology@example.com')
+  const company = await createTestCompany(actor._id.toString())
+  const deal = await Deal.create({
+    title: 'Activity chronology deal',
+    value: mongoose.default.Types.Decimal128.fromString('10.00'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: actor._id,
+    company: company._id,
+  })
+
+  const createdAt = new Date('2030-10-25T00:00:00.000Z')
+  const lowerId = new mongoose.default.Types.ObjectId('000000000000000000000001')
+  const higherId = new mongoose.default.Types.ObjectId('000000000000000000000002')
+  const inserted = await DealActivity.insertMany(
+    [
+      {
+        _id: higherId,
+        deal: deal._id,
+        actor: actor._id,
+        type: 'NOTE_ADDED',
+        note: 'Second by id',
+        createdAt,
+      },
+      {
+        _id: lowerId,
+        deal: deal._id,
+        actor: actor._id,
+        type: 'DEAL_CREATED',
+        createdAt,
+      },
+    ],
+    { timestamps: false },
+  )
+  const activities = await DealActivity.find({ deal: deal._id }).sort({ createdAt: 1, _id: 1 })
+
+  assert.equal(inserted[0].createdAt.getTime(), inserted[1].createdAt.getTime())
+  assert.deepEqual(
+    activities.map((activity) => activity._id.toString()),
+    [lowerId.toString(), higherId.toString()],
+  )
 })

@@ -55,6 +55,8 @@ delete company data or cascade to other collections.
 | `expectedCloseDate` | Date | Required; API accepts an ISO date-time |
 | `ownerSalesRep` | ObjectId reference | Required; references a `User` whose role is `SALES_REP` |
 | `company` | ObjectId reference | Required; references exactly one Company |
+| `stage` | String enum | Required; one of `NEW`, `QUALIFIED`, `PROPOSAL`, `NEGOTIATION`, `WON`, or `LOST`; defaults to `NEW` |
+| `stageBeforeClosure` | String enum or null | Reserved for future reopening behavior; not populated by this step |
 | `createdAt` | Date | Added by Mongoose timestamps |
 | `updatedAt` | Date | Added by Mongoose timestamps |
 | `_id` | ObjectId | Added by MongoDB/Mongoose |
@@ -74,6 +76,16 @@ Company. Existing Deals remain accessible after Company archival, and updates
 that do not change the Company remain allowed. Company archival does not
 modify or delete Deals.
 
+Stage changes use `PATCH /api/deals/:dealId/stage`; ordinary Deal updates cannot
+modify lifecycle fields. Allowed forward transitions are `NEW → QUALIFIED`,
+`QUALIFIED → PROPOSAL`, `PROPOSAL → NEGOTIATION`, and
+`NEGOTIATION → WON` or `LOST`. Allowed backward transitions are
+`QUALIFIED → NEW`, `PROPOSAL → QUALIFIED`, and
+`NEGOTIATION → PROPOSAL`; each requires a non-empty reason. Same-stage,
+non-adjacent, invalid, and transitions from `WON` or `LOST` are rejected.
+Ordinary Deal fields remain editable on closed Deals. Stage-transition activity
+and Manager reopening are not implemented.
+
 ### Collaborator collections
 
 | Collection | Fields | Indexes |
@@ -88,12 +100,43 @@ collaboration are independent and do not cascade through the Deal's Company
 reference. Membership updates and duplicate prevention rely on transactions
 and the unique compound indexes. Database startup waits for both indexes.
 
+### DealActivity collection
+
+| Field | Mongoose type | Constraints and purpose |
+|-------|---------------|-------------------------|
+| `deal` | ObjectId reference | Required; references a Deal |
+| `actor` | ObjectId reference | Required; references a User |
+| `type` | String enum | Required; `DEAL_CREATED`, `STAGE_CHANGED`, `STAGE_MOVED_BACK`, `DEAL_REOPENED`, `OWNER_REASSIGNED`, or `NOTE_ADDED` |
+| `fromStage` | String enum or null | Optional Deal stage |
+| `toStage` | String enum or null | Optional Deal stage |
+| `reason` | String or null | Optional reason |
+| `note` | String or null | Optional note |
+| `previousOwner` | ObjectId reference or null | Optional User reference |
+| `newOwner` | ObjectId reference or null | Optional User reference |
+| `createdAt` | Date | Added by Mongoose timestamps; no `updatedAt` |
+| `_id` | ObjectId | Added by MongoDB/Mongoose |
+
+Indexes `{ deal: 1, createdAt: 1 }` and `{ deal: 1, type: 1, createdAt: 1 }`
+support chronological activity retrieval and filtering by activity type.
+Database startup waits for both indexes.
+
+DealActivity is append-only through the Mongoose model: save on an existing
+document, query update/replacement/delete operations, document update/delete
+operations, and `bulkWrite()` are rejected by middleware. Bulk writes are
+rejected entirely, while model creation and insertion remain available.
+This is a Mongoose-level protection boundary, not database-level immutability:
+direct MongoDB driver or raw collection operations, other clients, and
+administrative database access can bypass these hooks. Future activity services
+must use model creation and must not expose raw collection mutation.
+
 ## Planned models — not implemented
 
-- **DealActivity** — no collection or fields implemented.
 - **Alert** — no collection or fields implemented.
 
-Deal lifecycle/stages, activity history, and alerts have not been implemented.
+Deal stage transitions are available through a dedicated API path with
+adjacency and backward-reason validation. Deal creation activity is recorded,
+but stage-transition activity integration, Manager reopening, and alerts have
+not been implemented.
 
 ## Scaling considerations
 
