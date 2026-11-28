@@ -1,0 +1,39 @@
+import express, { type ErrorRequestHandler } from 'express'
+import { authRoutes } from './routes/authRoutes.ts'
+import { HttpError } from './errors/HttpError.ts'
+
+export const app = express()
+
+app.use(express.json({ limit: '16kb' }))
+
+app.get('/api/health', (_request, response) => {
+  response.json({ status: 'ok' })
+})
+
+app.use('/api/auth', authRoutes)
+
+const errorHandler: ErrorRequestHandler = (error, _request, response, next) => {
+  if (response.headersSent) {
+    next(error)
+    return
+  }
+
+  if (error instanceof HttpError) {
+    response.status(error.statusCode).json({ error: error.message })
+    return
+  }
+
+  if (
+    error instanceof SyntaxError &&
+    'type' in error &&
+    error.type === 'entity.parse.failed'
+  ) {
+    response.status(400).json({ error: 'Request body must be valid JSON.' })
+    return
+  }
+
+  console.error('Unhandled API error:', error instanceof Error ? error.name : 'Unknown error')
+  response.status(500).json({ error: 'Internal server error.' })
+}
+
+app.use(errorHandler)

@@ -52,3 +52,66 @@ The frontend and backend can also be started independently with
 
 - `npm run build` builds both workspaces.
 - `npm run lint` runs the frontend linter.
+- `npm run test:backend` runs backend authentication tests using a temporary
+  MongoDB instance.
+
+## Stage 2 backend setup
+
+The backend requires MongoDB Atlas and the following environment variables.
+Create a cluster and database user in Atlas, allow your development machine in
+Atlas Network Access, then copy Atlas's application connection string into
+`MONGODB_URI`. URL-encode reserved characters in the database user's password.
+Do not commit the resulting `.env` file.
+
+1. Copy the backend example file:
+
+   ```powershell
+   Copy-Item backend\.env.example backend\.env
+   ```
+
+2. Edit `backend\.env` and replace the `MONGODB_URI` placeholder. Generate a
+   JWT secret with:
+
+   ```sh
+   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+   ```
+
+   Put the generated value in `JWT_SECRET`. `JWT_EXPIRY` is in seconds and
+   defaults to one hour. Set `MANAGER_NAME`, `MANAGER_EMAIL`, and
+   `MANAGER_PASSWORD` to the initial manager's credentials; never put real
+   values in `.env.example` or commit `.env`.
+
+3. Build and type-check the frontend, backend, and backend tests:
+
+   ```sh
+   npm run build
+   ```
+
+4. Run the authentication integration tests:
+
+   ```sh
+   npm run test:backend
+   ```
+
+   The first run downloads a MongoDB binary for mongodb-memory-server. These
+   tests do not use or validate your Atlas cluster.
+
+5. Create the initial manager once the Atlas settings are configured:
+
+   ```sh
+   npm run seed:manager
+   ```
+
+   The seed is idempotent and does not print the manager's password.
+
+6. Start the backend and frontend in separate terminals:
+
+   ```sh
+   npm run dev:backend
+   npm run dev:frontend
+   ```
+
+The backend will not start listening until it connects to MongoDB and initializes
+the unique User email index. Authentication endpoints are `POST /api/auth/register`,
+`POST /api/auth/login`, and `GET /api/auth/me`. Registration always creates a
+sales representative; the protected endpoint expects a bearer token from login.

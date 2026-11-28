@@ -1,0 +1,70 @@
+# AI prompts
+
+## Stage 1 foundation
+
+### Prompt (abridged from the actual request)
+
+> Set up a React + TypeScript + Vite frontend and an Express + TypeScript
+> backend, add `GET /api/health`, and create a minimal Sales CRM landing page.
+> Do not implement the CRM business requirements yet.
+
+### What was generated
+
+The Vite scaffold, npm workspaces, the Express health endpoint, a landing page,
+environment examples, and local setup instructions.
+
+### What was corrected
+
+The Vite scaffold initially contained its generic counter, logos, and starter
+content rather than the requested Sales CRM landing page. That generated
+content was replaced with the requested title and running confirmation.
+
+## Stage 2 database direction
+
+### Prompt (earlier, superseded before implementation)
+
+> Use PostgreSQL with Prisma ORM for Stage 2.
+
+### What was generated
+
+Only a read-only inspection had started; no PostgreSQL or Prisma code or
+dependencies were added.
+
+### What was corrected
+
+The subsequent Stage 2 request explicitly replaced that direction with MongoDB
+Atlas and Mongoose and prohibited PostgreSQL and Prisma. The implementation and
+decision record follow the corrected request.
+
+## Stage 2 MongoDB and authentication
+
+### Prompt (abridged excerpt of the actual request)
+
+> Use MongoDB Atlas, Mongoose, JWT, bcrypt or bcryptjs, and Zod. Implement the
+> User model, registration, login, protected `/api/auth/me`, reusable
+> authentication and role middleware, and a safe manager seed script. Test
+> these flows and update the architecture, schema, decisions, AI prompt, and
+> README documentation. Do not build Stage 3 CRM features or change the
+> frontend foundation.
+
+### What was generated
+
+The Mongoose connection and User model, Zod request/environment validation,
+registration and login routes, JWT middleware, role-checking middleware,
+manager seed command, and isolated MongoDB integration tests. The frontend
+foundation and `SUBMISSION.md` were left unchanged.
+
+### What was corrected during verification
+
+- The first implementation used Zod 3; `npm audit` identified a high-severity
+  advisory for that version range. Zod was moved to the patched 4.6.7 release,
+  the backend still type-checked, and a later `npm audit` reported zero
+  vulnerabilities.
+- Node 24's built-in strip-only TypeScript execution rejected a parameter
+  property in `HttpError`. It was replaced with a normal class field.
+- Early test runs also exposed CommonJS/ES module interop mistakes in the test
+  harness. Those imports were corrected. The final backend integration run
+  passed all 9 tests.
+
+Atlas connectivity itself has not been tested because no Atlas URI or
+credentials were available in the workspace.
