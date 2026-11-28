@@ -1,0 +1,75 @@
+import type { Request, Response } from 'express'
+import { HttpError } from '../errors/HttpError.ts'
+import {
+  createDeal,
+  deleteDeal,
+  getDeal,
+  listDeals,
+  updateDeal,
+} from '../services/dealService.ts'
+import { createDealSchema, updateDealSchema } from '../validators/dealValidators.ts'
+
+function validationDetails(issues: Array<{ path: PropertyKey[]; message: string }>) {
+  return issues.map((issue) => ({
+    field: issue.path.map(String).join('.'),
+    message: issue.message,
+  }))
+}
+
+function getAuth(request: Request) {
+  if (!request.auth) {
+    throw new HttpError('Authentication required.', 401)
+  }
+  return request.auth
+}
+
+function getDealId(request: Request): string {
+  const { dealId } = request.params
+  if (typeof dealId !== 'string') {
+    throw new HttpError('Invalid deal ID.', 400)
+  }
+  return dealId
+}
+
+export async function createDealRecord(request: Request, response: Response): Promise<void> {
+  const parsed = createDealSchema.safeParse(request.body)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: 'Invalid deal details.',
+      details: validationDetails(parsed.error.issues),
+    })
+    return
+  }
+
+  const deal = await createDeal(parsed.data, getAuth(request))
+  response.status(201).json({ deal })
+}
+
+export async function listDealRecords(request: Request, response: Response): Promise<void> {
+  const deals = await listDeals(getAuth(request))
+  response.json({ deals })
+}
+
+export async function getDealRecord(request: Request, response: Response): Promise<void> {
+  const deal = await getDeal(getDealId(request), getAuth(request))
+  response.json({ deal })
+}
+
+export async function updateDealRecord(request: Request, response: Response): Promise<void> {
+  const parsed = updateDealSchema.safeParse(request.body)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: 'Invalid deal details.',
+      details: validationDetails(parsed.error.issues),
+    })
+    return
+  }
+
+  const deal = await updateDeal(getDealId(request), parsed.data, getAuth(request))
+  response.json({ deal })
+}
+
+export async function deleteDealRecord(request: Request, response: Response): Promise<void> {
+  await deleteDeal(getDealId(request), getAuth(request))
+  response.sendStatus(204)
+}

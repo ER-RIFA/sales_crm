@@ -89,3 +89,31 @@ tests. Archiving sets or clears `archivedAt` and does not delete Company data.
 
 Deal records and their Company relationship, deal lifecycle, and collaborator
 models or APIs are not implemented in Stage 3A.
+
+## Stage 3B Deal management
+
+### Prompt (abridged excerpt of the approved request)
+
+> Implement Deal Management with a required Company reference, exact
+> Decimal128 monetary values, expected close date, and owning Sales Rep.
+> Managers can access all Deals and assign or transfer ownership; Sales Reps
+> own the Deals they create and can access only their own. Reject new or
+> reassigned links to archived Companies, but preserve existing Deals and
+> allow unrelated updates after archival. Do not implement lifecycle stages,
+> collaborators, activity history, filtering, bulk actions, dashboards, or
+> alerts yet.
+
+### What was implemented
+
+The Deal Mongoose model with owner and Company indexes, strict Zod request
+validation, protected create/list/detail/update/delete endpoints, exact
+Decimal128 string conversion, owner-scoped access, Manager assignment and
+ownership transfer, and active-Company checks. Backend integration tests use
+mongodb-memory-server and run alongside the existing authentication and
+Company tests.
+
+### Deliberately deferred
+
+Deal lifecycle/stages, collaborators, activity history, search/filtering,
+sorting, pagination, bulk actions, CSV export, dashboards, and overdue alerts
+are not implemented in Stage 3B.

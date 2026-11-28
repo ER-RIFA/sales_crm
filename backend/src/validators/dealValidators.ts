@@ -1,0 +1,43 @@
+import { Types } from 'mongoose'
+import { z } from 'zod'
+
+const objectIdSchema = z.string().regex(/^[\da-f]{24}$/i)
+
+const decimalValueSchema = z
+  .string()
+  .trim()
+  .regex(/^-?\d+(?:\.\d+)?$/)
+  .refine((value) => {
+    try {
+      Types.Decimal128.fromString(value)
+      return true
+    } catch {
+      return false
+    }
+  }, 'must fit the Decimal128 precision and range')
+
+const dealFields = {
+  title: z.string().trim().min(1),
+  value: decimalValueSchema,
+  expectedCloseDate: z.iso.datetime({ offset: true }).transform((value) => new Date(value)),
+  companyId: objectIdSchema,
+}
+
+export const createDealSchema = z
+  .object({
+    ...dealFields,
+    ownerSalesRepId: objectIdSchema.optional(),
+  })
+  .strict()
+
+export const updateDealSchema = z
+  .object({
+    ...dealFields,
+    ownerSalesRepId: objectIdSchema,
+  })
+  .partial()
+  .strict()
+  .refine((deal) => Object.keys(deal).length > 0, 'At least one field is required.')
+
+export type CreateDealInput = z.infer<typeof createDealSchema>
+export type UpdateDealInput = z.infer<typeof updateDealSchema>

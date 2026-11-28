@@ -52,8 +52,8 @@ The frontend and backend can also be started independently with
 
 - `npm run build` builds both workspaces.
 - `npm run lint` runs the frontend linter.
-- `npm run test:backend` runs backend authentication tests using a temporary
-  MongoDB instance.
+- `npm run test:backend` runs backend authentication, Company, and Deal tests
+  using a temporary MongoDB instance.
 
 ## Stage 2 backend setup
 
@@ -114,4 +114,6 @@ Do not commit the resulting `.env` file.
 The backend will not start listening until it connects to MongoDB and initializes
 the unique User email index. Authentication endpoints are `POST /api/auth/register`,
 `POST /api/auth/login`, and `GET /api/auth/me`. Registration always creates a
-sales representative; the protected endpoint expects a bearer token from login.
+sales representative; protected Company and Deal endpoints expect a bearer
+token from login. Company and Deal API behavior is documented in
+[`docs/architecture.md`](docs/architecture.md).

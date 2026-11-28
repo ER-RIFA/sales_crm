@@ -5,7 +5,7 @@
 - **Frontend:** React, TypeScript, Vite, and Tailwind CSS. It remains a small
   landing page and runs independently from the backend during development.
 - **Backend:** Node.js and Express 5 with TypeScript. It exposes health,
-  authentication, and Company REST endpoints.
+  authentication, Company, and Deal REST endpoints.
 - **Database:** MongoDB Atlas, accessed through Mongoose. The backend reads its
   connection string from `MONGODB_URI` and does not listen for requests until
   MongoDB and the User email index are ready.
@@ -42,8 +42,25 @@ including archived companies. Sales Reps can access only their own active
 companies; inaccessible company IDs return 404.
 
 Archival is soft: only a Manager can set or clear `archivedAt`. It does not
-delete company data or cascade to other collections. Deals and collaborator
-relationships are not implemented yet.
+delete company data or cascade to other collections.
+
+## Deal access and Company relationship
+
+The protected Deal endpoints are `POST /api/deals`, `GET /api/deals`,
+`GET /api/deals/:dealId`, `PATCH /api/deals/:dealId`, and
+`DELETE /api/deals/:dealId`. A Deal references exactly one Company and one
+owning Sales Rep. Sales Reps become owners of Deals they create; Managers must
+assign a valid Sales Rep and are the only users who can transfer ownership.
+Managers can access every Deal, while Sales Reps can access only Deals they
+own. Only the owner or a Manager can delete a Deal.
+
+Deal monetary values are stored as MongoDB Decimal128 and accepted/returned as
+decimal strings, without conversion through JavaScript `Number`. Requests use
+strict Zod validation. Reps can create or reassign Deals only to active
+Companies they own; Managers can use any active Company. Archiving a Company
+does not modify its Deals. Existing Deals remain accessible after archival,
+and unrelated Deal updates remain allowed; new or reassigned Company
+references to archived Companies are rejected.
 
 ## Running and configuration
 
@@ -52,8 +69,9 @@ The backend needs `MONGODB_URI`, `JWT_SECRET`, and `JWT_EXPIRY` from its
 environment. An Atlas URI, hosting setup, and production deployment are not
 stored in this repository.
 
-## Stage 3A boundary
+## Stage 3B boundary
 
-Company management is available through the backend API. Deal management,
-collaborators, deal activity, alerts, analytics, CSV export, and a production
-login UI remain unimplemented. The frontend foundation is unchanged.
+Company and Deal management are available through the backend API. Deal
+lifecycle/stages, collaborators, deal activity, alerts, analytics, CSV export,
+and a production login UI remain unimplemented. The frontend foundation is
+unchanged.

@@ -46,21 +46,48 @@ provide a valid Sales Rep owner on creation and are the only users who can
 transfer an existing company. Archiving only changes `archivedAt`; it does not
 delete company data or cascade to other collections.
 
+### Deal collection
+
+| Field | Mongoose type | Constraints and purpose |
+|-------|---------------|-------------------------|
+| `title` | String | Required and trimmed |
+| `value` | Decimal128 | Required; API accepts and returns decimal strings |
+| `expectedCloseDate` | Date | Required; API accepts an ISO date-time |
+| `ownerSalesRep` | ObjectId reference | Required; references a `User` whose role is `SALES_REP` |
+| `company` | ObjectId reference | Required; references exactly one Company |
+| `createdAt` | Date | Added by Mongoose timestamps |
+| `updatedAt` | Date | Added by Mongoose timestamps |
+| `_id` | ObjectId | Added by MongoDB/Mongoose |
+
+The `{ ownerSalesRep: 1 }` and `{ company: 1 }` indexes support owner-scoped
+Deal lists and Company relationship lookups. Sales Reps can read and update
+only their own Deals. Managers can access every Deal. Reps become owners when
+they create Deals; Managers must assign a valid Sales Rep and are the only
+users who can transfer ownership. Only the owner or a Manager can delete.
+
+Deal requests are validated with strict Zod schemas. Monetary values must be
+decimal strings that MongoDB Decimal128 can represent; conversion to JavaScript
+`Number` is avoided, and API responses serialize Decimal128 using its exact
+string representation. Creating or reassigning a Deal requires an active
+Company. Reps can use only Companies they own; Managers can use any active
+Company. Existing Deals remain accessible after Company archival, and updates
+that do not change the Company remain allowed. Company archival does not
+modify or delete Deals.
+
 ## Planned models — not implemented
 
-- **Deal** — planned; no collection or fields implemented.
-- **DealActivity** — planned; no collection or fields implemented.
-- **Alert** — planned; no collection or fields implemented.
+- **DealActivity** — no collection or fields implemented.
+- **Alert** — no collection or fields implemented.
 
-Deals, deal ownership, deal lifecycle, and collaborator relationships have not
-been implemented. A future Deal must reference one Company; archiving a Company
-must preserve any such Deal and its reference.
+Deal lifecycle/stages, collaborator relationships, activity history, and
+alerts have not been implemented.
 
 ## Scaling considerations
 
 The email unique index supports account lookups and prevents duplicate
 registrations. Authentication currently performs a database lookup for each
 protected request to check that the user exists and their role has not changed.
-Company list queries are scoped by owner and archive state for Sales Reps.
+Company and Deal list queries are scoped by owner for Sales Reps; Company
+queries also account for archive state.
 At substantially higher traffic, lookup and connection capacity would need
 measurement and deliberate scaling; no cache or sharding is implemented.

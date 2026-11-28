@@ -73,5 +73,26 @@
 - **Chose:** Managers can list and read archived Companies. Sales Rep access
   is limited to active owned Companies.
 - **Why:** Archival is reversible and does not delete Company data or cascade
-  to future Deal records. Deal and collaborator behavior will be implemented
-  in later stages.
+  to Deal records.
+
+## Decision 9 — Deal ownership and Company relationship
+
+- **Chose:** Every Deal references exactly one Company and one owning
+  `SALES_REP` User. Sales Reps automatically own Deals they create; Managers
+  assign a valid Sales Rep at creation and are the only users who can transfer
+  existing Deal ownership.
+- **Chose:** Managers can access all Deals. Sales Reps can access only their
+  own Deals. Only a Deal owner or a Manager can delete it.
+- **Why:** Ownership and access are enforced by the backend on list, detail,
+  update, and delete operations rather than by client-side filtering.
+
+## Decision 10 — Deal money and archived Companies
+
+- **Chose:** Store monetary values as MongoDB Decimal128, accept and return
+  decimal strings, and avoid JavaScript `Number` conversion.
+- **Chose:** New or reassigned Deals may reference only active Companies.
+  Sales Reps may use only Companies they own; Managers may use any active
+  Company. Existing Deals remain accessible after archival, and unrelated
+  Deal updates remain possible.
+- **Why:** Decimal128 preserves monetary precision, while soft Company
+  archival must not modify or destroy existing Deal records.
