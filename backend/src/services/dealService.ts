@@ -16,6 +16,8 @@ import {
 import type { AddCollaboratorInput } from '../validators/collaboratorValidators.ts'
 import type {
   AddDealNoteInput,
+  BulkAdvanceDealsInput,
+  BulkReassignDealsInput,
   CreateDealInput,
   ListDealsQuery,
   TransitionDealStageInput,
@@ -44,6 +46,26 @@ export interface SafeDealListItem extends SafeDeal {
   companyName: string | null
 }
 
+export interface BulkDealSuccess {
+  dealId: string
+  status: 'succeeded'
+  changed: boolean
+  deal: SafeDeal
+}
+
+export interface BulkDealRejection {
+  dealId: string
+  status: 'rejected'
+  error: { statusCode: number; message: string }
+}
+
+export type BulkDealItemResult = BulkDealSuccess | BulkDealRejection
+
+export interface BulkDealResult {
+  results: BulkDealItemResult[]
+  summary: { successCount: number; rejectionCount: number }
+}
+
 interface DealResponseFields {
   _id: Types.ObjectId
   title: string
@@ -64,6 +86,16 @@ interface DealDiscoveryRow extends DealResponseFields {
 interface DealDiscoveryFacet {
   deals: DealDiscoveryRow[]
   total: Array<{ count: number }>
+}
+
+interface DealExportRow {
+  _id: Types.ObjectId
+  title: string
+  value: Types.Decimal128
+  expectedCloseDate: Date
+  ownerSalesRep: Types.ObjectId
+  companyName: string | null
+  stage: unknown
 }
 
 export interface SafeDealActivity {
@@ -141,6 +173,37 @@ function validateDealId(dealId: string): void {
   if (!mongoose.isObjectIdOrHexString(dealId)) {
     throw new HttpError('Invalid deal ID.', 400)
   }
+}
+
+function addDealVisibilityStages(pipeline: PipelineStage[], auth: DealAuth): void {
+  if (auth.role === 'MANAGER') {
+    return
+  }
+
+  const userId = new Types.ObjectId(auth.userId)
+  pipeline.push(
+    { $match: { ownerSalesRep: userId } },
+    {
+      $unionWith: {
+        coll: DealCollaborator.collection.name,
+        pipeline: [
+          { $match: { salesRep: userId } },
+          {
+            $lookup: {
+              from: Deal.collection.name,
+              localField: 'deal',
+              foreignField: '_id',
+              as: 'accessibleDeal',
+            },
+          },
+          { $unwind: '$accessibleDeal' },
+          { $replaceRoot: { newRoot: '$accessibleDeal' } },
+        ],
+      },
+    },
+    { $group: { _id: '$_id', deal: { $first: '$$ROOT' } } },
+    { $replaceRoot: { newRoot: '$deal' } },
+  )
 }
 
 async function findAccessibleDeal(
@@ -231,6 +294,120 @@ async function findAvailableCompany(
   return company._id
 }
 
+async function updateDealInTransaction(
+  dealId: string,
+  input: UpdateDealInput,
+  auth: DealAuth,
+  session: ClientSession,
+): Promise<{ deal: DealDocument; ownerChanged: boolean }> {
+  const currentDeal = await Deal.findById(dealId).session(session)
+  if (!currentDeal) {
+    throw new HttpError('Deal not found.', 404)
+  }
+
+  const previousOwner = currentDeal.ownerSalesRep
+  const company = input.companyId
+    ? await findAvailableCompany(input.companyId, auth, session)
+    : undefined
+  const newOwnerSalesRepId = input.ownerSalesRepId
+  const newOwner = newOwnerSalesRepId
+    ? await findSalesRep(newOwnerSalesRepId, session)
+    : undefined
+  const ownerChanged = newOwner !== undefined &&
+    previousOwner.toString() !== newOwner.toString()
+  const { companyId, ownerSalesRepId, value, ...dealFields } = input
+  const hasOtherUpdates =
+    Object.keys(dealFields).length > 0 || company !== undefined || value !== undefined
+  if (newOwner !== undefined && !ownerChanged && !hasOtherUpdates) {
+    return { deal: currentDeal, ownerChanged: false }
+  }
+
+  Object.assign(currentDeal, dealFields)
+  if (value !== undefined) {
+    currentDeal.value = decimal128(value)
+  }
+  if (company !== undefined) {
+    currentDeal.company = company
+  }
+  if (newOwner !== undefined && ownerChanged) {
+    currentDeal.ownerSalesRep = newOwner
+    await DealCollaborator.deleteOne({
+      deal: currentDeal._id,
+      salesRep: newOwner,
+    }).session(session)
+  }
+  await currentDeal.save({ session })
+
+  if (ownerChanged && newOwner !== undefined) {
+    await DealActivity.create(
+      [
+        {
+          deal: currentDeal._id,
+          actor: auth.userId,
+          type: 'OWNER_REASSIGNED',
+          fromStage: null,
+          toStage: null,
+          reason: null,
+          note: null,
+          previousOwner,
+          newOwner,
+        },
+      ],
+      { session },
+    )
+  }
+  return { deal: currentDeal, ownerChanged }
+}
+
+function bulkFailure(dealId: string, error: unknown): BulkDealRejection {
+  if (error instanceof HttpError) {
+    return {
+      dealId,
+      status: 'rejected',
+      error: { statusCode: error.statusCode, message: error.message },
+    }
+  }
+
+  console.error(
+    'Bulk Deal operation failed:',
+    error instanceof Error ? error.name : 'Unknown error',
+  )
+  return {
+    dealId,
+    status: 'rejected',
+    error: { statusCode: 500, message: 'Internal server error.' },
+  }
+}
+
+async function processDealBatch(
+  dealIds: string[],
+  operation: (dealId: string) => Promise<{ deal: DealDocument; changed: boolean }>,
+): Promise<BulkDealResult> {
+  const results: BulkDealItemResult[] = []
+  for (const dealId of dealIds) {
+    try {
+      const { deal, changed } = await operation(dealId)
+      results.push({
+        dealId,
+        status: 'succeeded',
+        changed,
+        deal: toSafeDeal(deal),
+      })
+    } catch (error) {
+      results.push(bulkFailure(dealId, error))
+    }
+  }
+
+  const successCount = results.filter((result) => result.status === 'succeeded').length
+  return {
+    results,
+    summary: {
+      successCount,
+      rejectionCount: results.length - successCount,
+    },
+  }
+}
+
 function decimal128(value: string): Types.Decimal128 {
   return Types.Decimal128.fromString(value)
 }
@@ -247,32 +424,7 @@ export async function listDeals(
   pagination: { page: number; pageSize: number; total: number; totalPages: number }
 }> {
   const pipeline: PipelineStage[] = []
-  if (auth.role !== 'MANAGER') {
-    const userId = new Types.ObjectId(auth.userId)
-    pipeline.push(
-      { $match: { ownerSalesRep: userId } },
-      {
-        $unionWith: {
-          coll: DealCollaborator.collection.name,
-          pipeline: [
-            { $match: { salesRep: userId } },
-            {
-              $lookup: {
-                from: Deal.collection.name,
-                localField: 'deal',
-                foreignField: '_id',
-                as: 'accessibleDeal',
-              },
-            },
-            { $unwind: '$accessibleDeal' },
-            { $replaceRoot: { newRoot: '$accessibleDeal' } },
-          ],
-        },
-      },
-      { $group: { _id: '$_id', deal: { $first: '$$ROOT' } } },
-      { $replaceRoot: { newRoot: '$deal' } },
-    )
-  }
+  addDealVisibilityStages(pipeline, auth)
 
   const filters: Record<string, unknown> = {}
   if (input.companyId) {
@@ -359,6 +511,66 @@ export async function listDeals(
       total,
       totalPages: Math.ceil(total / input.pageSize),
     },
+  }
+}
+
+function csvCell(value: string, userControlledText = false): string {
+  const formulaSafeValue =
+    userControlledText && /^[\uFEFF\s]*[=+\-@]/u.test(value) ? `'${value}` : value
+  return `"${formulaSafeValue.replace(/"/g, '""')}"`
+}
+
+function toDealCsvRow(deal: DealExportRow): string {
+  return [
+    csvCell(deal._id.toString()),
+    csvCell(deal.title, true),
+    csvCell(deal.companyName ?? '', true),
+    csvCell(deal.ownerSalesRep.toString()),
+    csvCell(effectiveStage(deal.stage)),
+    csvCell(deal.value.toString()),
+    csvCell(deal.expectedCloseDate.toISOString()),
+  ].join(',')
+}
+
+export async function* exportDealsCsv(auth: DealAuth): AsyncGenerator<string> {
+  const pipeline: PipelineStage[] = []
+  addDealVisibilityStages(pipeline, auth)
+  pipeline.push(
+    { $match: { stage: { $nin: ['WON', 'LOST'] } } },
+    {
+      $lookup: {
+        from: Company.collection.name,
+        localField: 'company',
+        foreignField: '_id',
+        pipeline: [{ $project: { _id: 0, name: 1 } }],
+        as: 'companyInfo',
+      },
+    },
+    { $unwind: { path: '$companyInfo', preserveNullAndEmptyArrays: true } },
+    { $sort: { _id: 1 } },
+    {
+      $project: {
+        _id: 1,
+        title: 1,
+        value: 1,
+        expectedCloseDate: 1,
+        ownerSalesRep: 1,
+        companyName: { $ifNull: ['$companyInfo.name', null] },
+        stage: 1,
+      },
+    },
+  )
+
+  const cursor = Deal.aggregate<DealExportRow>(pipeline)
+    .allowDiskUse(true)
+    .cursor({ batchSize: 100 })
+  try {
+    yield 'dealId,title,companyName,ownerSalesRepId,stage,value,expectedCloseDate\r\n'
+    for await (const deal of cursor) {
+      yield `${toDealCsvRow(deal)}\r\n`
+    }
+  } finally {
+    await cursor.close()
   }
 }
 
@@ -480,54 +692,13 @@ export async function updateDeal(
 ): Promise<SafeDeal> {
   if (auth.role === 'MANAGER' && input.ownerSalesRepId) {
     validateDealId(dealId)
-    const newOwnerSalesRepId = input.ownerSalesRepId
     const session = await mongoose.startSession()
     let updatedDeal: DealDocument | undefined
     try {
       await session.withTransaction(async () => {
-        const currentDeal = await Deal.findById(dealId).session(session)
-        if (!currentDeal) {
-          throw new HttpError('Deal not found.', 404)
-        }
-        const previousOwner = currentDeal.ownerSalesRep
-        const company = input.companyId
-          ? await findAvailableCompany(input.companyId, auth, session)
-          : undefined
-        const newOwner = await findSalesRep(newOwnerSalesRepId, session)
-        const ownerChanged = previousOwner.toString() !== newOwner.toString()
-        const { companyId, ownerSalesRepId, value, ...dealFields } = input
-        Object.assign(currentDeal, dealFields)
-        if (value !== undefined) {
-          currentDeal.value = decimal128(value)
-        }
-        if (company !== undefined) {
-          currentDeal.company = company
-        }
-        currentDeal.ownerSalesRep = newOwner
-        await currentDeal.save({ session })
-        await DealCollaborator.deleteOne({
-          deal: currentDeal._id,
-          salesRep: newOwner,
-        }).session(session)
-        if (ownerChanged) {
-          await DealActivity.create(
-            [
-              {
-                deal: currentDeal._id,
-                actor: auth.userId,
-                type: 'OWNER_REASSIGNED',
-                fromStage: null,
-                toStage: null,
-                reason: null,
-                note: null,
-                previousOwner,
-                newOwner,
-              },
-            ],
-            { session },
-          )
-        }
-        updatedDeal = currentDeal
+        updatedDeal = undefined
+        const result = await updateDealInTransaction(dealId, input, auth, session)
+        updatedDeal = result.deal
       })
     } finally {
       await session.endSession()
@@ -569,12 +740,117 @@ export async function updateDeal(
   return toSafeDeal(deal)
 }
 
+export async function bulkReassignDeals(
+  input: BulkReassignDealsInput,
+  auth: DealAuth,
+): Promise<BulkDealResult> {
+  if (auth.role !== 'MANAGER') {
+    throw new HttpError('Only managers can transfer deal ownership.', 403)
+  }
+  if (new Set(input.dealIds.map((dealId) => dealId.toLowerCase())).size !== input.dealIds.length) {
+    throw new HttpError('Deal IDs must be unique.', 400)
+  }
+
+  await findSalesRep(input.ownerSalesRepId)
+  return processDealBatch(input.dealIds, async (dealId) => {
+    validateDealId(dealId)
+    const session = await mongoose.startSession()
+    let updatedDeal: DealDocument | undefined
+    let ownerChanged = false
+    try {
+      await session.withTransaction(async () => {
+        updatedDeal = undefined
+        ownerChanged = false
+        const result = await updateDealInTransaction(
+          dealId,
+          { ownerSalesRepId: input.ownerSalesRepId },
+          auth,
+          session,
+        )
+        updatedDeal = result.deal
+        ownerChanged = result.ownerChanged
+      })
+    } finally {
+      await session.endSession()
+    }
+
+    if (!updatedDeal) {
+      throw new Error('Deal ownership transaction did not complete.')
+    }
+    return {
+      deal: updatedDeal,
+      changed: ownerChanged,
+    }
+  })
+}
+
 const stageTransitionErrorMessages: Record<DealStageTransitionError, string> = {
   INVALID_STAGE: 'Invalid Deal stage.',
   SAME_STAGE: 'Deal is already in the requested stage.',
   CLOSED_STAGE: 'WON and LOST Deals cannot change stages.',
   NOT_ALLOWED: 'Deal stage transition is not allowed.',
   REASON_REQUIRED: 'A non-empty reason is required to move a Deal backward.',
+}
+
+async function transitionDealStageInTransaction(
+  dealId: string,
+  input: TransitionDealStageInput,
+  auth: DealAuth,
+  session: ClientSession,
+  forwardOnly = false,
+): Promise<DealDocument> {
+  const deal = await findAccessibleDeal(dealId, auth, 'EDIT', session)
+  const previousStage = deal.stage
+  const transition = validateDealStageTransition(
+    previousStage,
+    input.stage,
+    forwardOnly ? 'Bulk Deal stage operations only advance stages.' : input.reason,
+  )
+
+  if (!transition.valid) {
+    throw new HttpError(stageTransitionErrorMessages[transition.error], 400)
+  }
+  if (forwardOnly && transition.direction !== 'FORWARD') {
+    throw new HttpError('Bulk Deal stage operations only allow forward transitions.', 400)
+  }
+
+  const currentStageFilter =
+    previousStage === 'NEW'
+      ? { $or: [{ stage: 'NEW' }, { stage: { $exists: false } }] }
+      : { stage: previousStage }
+  const stageUpdate: { stage: DealStage; stageBeforeClosure?: DealStage } = {
+    stage: input.stage,
+  }
+  if (input.stage === 'WON' || input.stage === 'LOST') {
+    stageUpdate.stageBeforeClosure = previousStage
+  }
+  const transitionedDeal = await Deal.findOneAndUpdate(
+    { _id: deal._id, ...currentStageFilter },
+    { $set: stageUpdate },
+    { new: true, runValidators: true, session },
+  )
+
+  if (!transitionedDeal) {
+    throw new HttpError('Deal stage changed before the transition could be applied.', 409)
+  }
+
+  await DealActivity.create(
+    [
+      {
+        deal: transitionedDeal._id,
+        actor: auth.userId,
+        type: transition.direction === 'FORWARD' ? 'STAGE_CHANGED' : 'STAGE_MOVED_BACK',
+        fromStage: previousStage,
+        toStage: input.stage,
+        reason: transition.direction === 'BACKWARD' ? input.reason ?? null : null,
+        note: null,
+        previousOwner: null,
+        newOwner: null,
+      },
+    ],
+    { session },
+  )
+  return transitionedDeal
 }
 
 export async function transitionDealStage(
@@ -586,51 +862,8 @@ export async function transitionDealStage(
   let updatedDeal: DealDocument | undefined
   try {
     await session.withTransaction(async () => {
-      const deal = await findAccessibleDeal(dealId, auth, 'EDIT', session)
-      const previousStage = deal.stage
-      const transition = validateDealStageTransition(previousStage, input.stage, input.reason)
-
-      if (!transition.valid) {
-        throw new HttpError(stageTransitionErrorMessages[transition.error], 400)
-      }
-
-      const currentStageFilter =
-        previousStage === 'NEW'
-          ? { $or: [{ stage: 'NEW' }, { stage: { $exists: false } }] }
-          : { stage: previousStage }
-      const stageUpdate: { stage: DealStage; stageBeforeClosure?: DealStage } = {
-        stage: input.stage,
-      }
-      if (input.stage === 'WON' || input.stage === 'LOST') {
-        stageUpdate.stageBeforeClosure = previousStage
-      }
-      const transitionedDeal = await Deal.findOneAndUpdate(
-        { _id: deal._id, ...currentStageFilter },
-        { $set: stageUpdate },
-        { new: true, runValidators: true, session },
-      )
-
-      if (!transitionedDeal) {
-        throw new HttpError('Deal stage changed before the transition could be applied.', 409)
-      }
-
-      await DealActivity.create(
-        [
-          {
-            deal: transitionedDeal._id,
-            actor: auth.userId,
-            type: transition.direction === 'FORWARD' ? 'STAGE_CHANGED' : 'STAGE_MOVED_BACK',
-            fromStage: previousStage,
-            toStage: input.stage,
-            reason: transition.direction === 'BACKWARD' ? input.reason ?? null : null,
-            note: null,
-            previousOwner: null,
-            newOwner: null,
-          },
-        ],
-        { session },
-      )
-      updatedDeal = transitionedDeal
+      updatedDeal = undefined
+      updatedDeal = await transitionDealStageInTransaction(dealId, input, auth, session)
     })
   } finally {
     await session.endSession()
@@ -640,6 +873,40 @@ export async function transitionDealStage(
     throw new Error('Deal stage transition transaction did not complete.')
   }
   return toSafeDeal(updatedDeal)
+}
+
+export async function bulkAdvanceDeals(
+  input: BulkAdvanceDealsInput,
+  auth: DealAuth,
+): Promise<BulkDealResult> {
+  if (new Set(input.dealIds.map((dealId) => dealId.toLowerCase())).size !== input.dealIds.length) {
+    throw new HttpError('Deal IDs must be unique.', 400)
+  }
+
+  return processDealBatch(input.dealIds, async (dealId) => {
+    validateDealId(dealId)
+    const session = await mongoose.startSession()
+    let updatedDeal: DealDocument | undefined
+    try {
+      await session.withTransaction(async () => {
+        updatedDeal = undefined
+        updatedDeal = await transitionDealStageInTransaction(
+          dealId,
+          { stage: input.stage },
+          auth,
+          session,
+          true,
+        )
+      })
+    } finally {
+      await session.endSession()
+    }
+
+    if (!updatedDeal) {
+      throw new Error('Deal stage transaction did not complete.')
+    }
+    return { deal: updatedDeal, changed: true }
+  })
 }
 
 export async function reopenDeal(dealId: string, auth: DealAuth): Promise<SafeDeal> {

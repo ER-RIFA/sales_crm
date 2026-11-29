@@ -1,10 +1,15 @@
 import type { Request, Response } from 'express'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { HttpError } from '../errors/HttpError.ts'
 import {
   addDealCollaborator,
   addDealNote,
+  bulkAdvanceDeals,
+  bulkReassignDeals,
   createDeal,
   deleteDeal,
+  exportDealsCsv,
   getDeal,
   listDealCollaborators,
   listDealActivity,
@@ -16,6 +21,8 @@ import {
 } from '../services/dealService.ts'
 import {
   addDealNoteSchema,
+  bulkAdvanceDealsSchema,
+  bulkReassignDealsSchema,
   createDealSchema,
   listDealsQuerySchema,
   reopenDealSchema,
@@ -72,6 +79,49 @@ export async function listDealRecords(request: Request, response: Response): Pro
 
   const result = await listDeals(parsed.data, getAuth(request))
   response.json(result)
+}
+
+export async function bulkReassignDealsRecord(
+  request: Request,
+  response: Response,
+): Promise<void> {
+  const parsed = bulkReassignDealsSchema.safeParse(request.body)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: 'Invalid bulk Deal reassignment.',
+      details: validationDetails(parsed.error.issues),
+    })
+    return
+  }
+
+  response.json(await bulkReassignDeals(parsed.data, getAuth(request)))
+}
+
+export async function bulkAdvanceDealsRecord(
+  request: Request,
+  response: Response,
+): Promise<void> {
+  const parsed = bulkAdvanceDealsSchema.safeParse(request.body)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: 'Invalid bulk Deal stage request.',
+      details: validationDetails(parsed.error.issues),
+    })
+    return
+  }
+
+  response.json(await bulkAdvanceDeals(parsed.data, getAuth(request)))
+}
+
+export async function exportDealsCsvRecord(
+  request: Request,
+  response: Response,
+): Promise<void> {
+  const auth = getAuth(request)
+  response.status(200)
+  response.setHeader('Content-Type', 'text/csv; charset=utf-8')
+  response.setHeader('Content-Disposition', 'attachment; filename="deals.csv"')
+  await pipeline(Readable.from(exportDealsCsv(auth)), response)
 }
 
 export async function getDealRecord(request: Request, response: Response): Promise<void> {

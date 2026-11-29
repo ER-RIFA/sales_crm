@@ -120,6 +120,32 @@ pagination. Managers see all Deals; Sales Reps see Deals they own or
 collaborate on, including VIEW collaborators. Company collaboration alone
 does not grant Deal visibility.
 
+Bulk Deal operations are available through `POST /api/deals/bulk/reassign`
+(Manager only) and `POST /api/deals/bulk/stage` (existing Deal EDIT access).
+Reassignment accepts `{ dealIds, ownerSalesRepId }`; stage advancement accepts
+`{ dealIds, stage }`. Each strict request accepts 1–100 unique Deal IDs and
+returns `{ results, summary: { successCount, rejectionCount } }`. Results stay
+in request order and identify each Deal with `dealId` and `status`; successful
+items include `changed` and a safely serialized `deal`, while rejected items
+include an error `statusCode` and message. Reassignment validates one Sales Rep
+for the batch; each Deal update, incoming-owner
+collaborator cleanup, and `OWNER_REASSIGNED` activity are committed in that
+Deal's own transaction. Assigning the current owner is a successful no-op and
+does not create activity. Stage advancement applies the existing forward
+transition rules and commits the stage update and `STAGE_CHANGED` activity in
+one transaction per Deal. A failed item is rolled back without discarding other
+items' successes.
+
+`GET /api/deals/export.csv` streams only open Deals visible to the authenticated
+user. Managers can export every open Deal; Sales Reps can export owned Deals and
+Deals on which they are collaborators. Company collaboration alone does not
+grant export access. Closed `WON` and `LOST` Deals are excluded; a legacy Deal
+without a stage is treated as `NEW`. The CSV contains Deal ID, title, Company
+name, owner ID, stage, exact Decimal128 value, and expected close date. Text
+cells are CSV-escaped and neutralized against spreadsheet formula injection.
+Weighted values are intentionally omitted until authoritative stage
+probabilities and rounding rules are provided; no probabilities are inferred.
+
 ### Collaborator collections
 
 | Collection | Fields | Indexes |

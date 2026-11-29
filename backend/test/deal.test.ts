@@ -17,6 +17,7 @@ let Company: typeof import('../src/models/Company.ts').Company
 let Deal: typeof import('../src/models/Deal.ts').Deal
 let DealActivity: typeof import('../src/models/DealActivity.ts').DealActivity
 let DealCollaborator: typeof import('../src/models/DealCollaborator.ts').DealCollaborator
+let CompanyCollaborator: typeof import('../src/models/CompanyCollaborator.ts').CompanyCollaborator
 let connectToDatabase: typeof import('../src/database.ts').connectToDatabase
 let mongoose: typeof import('mongoose')
 let bcrypt: typeof import('bcryptjs')
@@ -35,6 +36,7 @@ before(async () => {
     dealModule,
     dealActivityModule,
     dealCollaboratorModule,
+    companyCollaboratorModule,
   ] = await Promise.all([
     import('../src/app.ts'),
     import('../src/database.ts'),
@@ -43,6 +45,7 @@ before(async () => {
     import('../src/models/Deal.ts'),
     import('../src/models/DealActivity.ts'),
     import('../src/models/DealCollaborator.ts'),
+    import('../src/models/CompanyCollaborator.ts'),
   ])
   app = appModule.app
   connectToDatabase = databaseModule.connectToDatabase
@@ -51,6 +54,7 @@ before(async () => {
   Deal = dealModule.Deal
   DealActivity = dealActivityModule.DealActivity
   DealCollaborator = dealCollaboratorModule.DealCollaborator
+  CompanyCollaborator = companyCollaboratorModule.CompanyCollaborator
   mongoose = await import('mongoose')
   bcrypt = await import('bcryptjs')
   await connectToDatabase()
@@ -59,6 +63,7 @@ before(async () => {
 })
 
 beforeEach(async () => {
+  await CompanyCollaborator.deleteMany({})
   await DealCollaborator.deleteMany({})
   await Deal.deleteMany({})
   await Company.deleteMany({})
@@ -188,6 +193,9 @@ test('all Deal endpoints require authentication', async () => {
   const unauthenticatedRequests = await Promise.all([
     request(app).post('/api/deals').send({}),
     request(app).get('/api/deals'),
+    request(app).post('/api/deals/bulk/reassign').send({}),
+    request(app).post('/api/deals/bulk/stage').send({}),
+    request(app).get('/api/deals/export.csv'),
     request(app).get('/api/deals/not-a-deal-id'),
     request(app).patch('/api/deals/not-a-deal-id').send({}),
     request(app).patch('/api/deals/not-a-deal-id/stage').send({ stage: 'QUALIFIED' }),
@@ -199,7 +207,7 @@ test('all Deal endpoints require authentication', async () => {
 
   assert.deepEqual(
     unauthenticatedRequests.map((response) => response.status),
-    [401, 401, 401, 401, 401, 401, 401, 401, 401],
+    [401, 401, 401, 401, 401, 401, 401, 401, 401, 401, 401, 401],
   )
 })
 
@@ -2402,4 +2410,386 @@ test('DealActivity can be retrieved chronologically for a Deal', async () => {
     activities.map((activity) => activity._id.toString()),
     [lowerId.toString(), higherId.toString()],
   )
+})
+
+test('Bulk Deal reassignment validates Manager access and treats same-owner input as a no-op', async () => {
+  const manager = await createTestUser('MANAGER', 'bulk-reassign-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'bulk-reassign-owner@example.com')
+  const otherOwner = await createTestUser('SALES_REP', 'bulk-reassign-other@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  const originalUpdatedAt = deal.updatedAt.getTime()
+  const body = {
+    dealIds: [deal._id.toString()],
+    ownerSalesRepId: owner._id.toString(),
+  }
+
+  const forbidden = await request(app)
+    .post('/api/deals/bulk/reassign')
+    .set('Authorization', `Bearer ${bearerToken(otherOwner)}`)
+    .send(body)
+  assert.equal(forbidden.status, 403)
+
+  const malformedBatch = await request(app)
+    .post('/api/deals/bulk/reassign')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({ ...body, dealIds: [body.dealIds[0], body.dealIds[0]] })
+  const oversizedBatch = await request(app)
+    .post('/api/deals/bulk/reassign')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({
+      ...body,
+      dealIds: Array.from({ length: 101 }, () => new mongoose.default.Types.ObjectId().toString()),
+    })
+  const unexpectedField = await request(app)
+    .post('/api/deals/bulk/reassign')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({ ...body, unexpected: true })
+  const invalidOwner = await request(app)
+    .post('/api/deals/bulk/reassign')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({ ...body, ownerSalesRepId: new mongoose.default.Types.ObjectId().toString() })
+  assert.equal(malformedBatch.status, 400)
+  assert.equal(oversizedBatch.status, 400)
+  assert.equal(unexpectedField.status, 400)
+  assert.equal(invalidOwner.status, 400)
+
+  const sameOwner = await request(app)
+    .post('/api/deals/bulk/reassign')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send(body)
+  assert.equal(sameOwner.status, 200)
+  assert.deepEqual(sameOwner.body.summary, { successCount: 1, rejectionCount: 0 })
+  assert.equal(sameOwner.body.results[0].status, 'succeeded')
+  assert.equal(sameOwner.body.results[0].changed, false)
+  assert.equal(sameOwner.body.results[0].deal.ownerSalesRepId, owner._id.toString())
+
+  const storedDeal = await Deal.findById(deal._id)
+  assert.ok(storedDeal)
+  assert.equal(storedDeal.updatedAt.getTime(), originalUpdatedAt)
+  assert.equal(await DealActivity.countDocuments({ deal: deal._id, type: 'OWNER_REASSIGNED' }), 0)
+})
+
+test('Bulk reassignment preserves successes and rolls back an item whose activity insert fails', async () => {
+  const manager = await createTestUser('MANAGER', 'bulk-reassign-rollback-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'bulk-reassign-rollback-owner@example.com')
+  const newOwner = await createTestUser('SALES_REP', 'bulk-reassign-rollback-new@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const successfulDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  const rejectedDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  await DealCollaborator.create([
+    { deal: successfulDeal._id, salesRep: newOwner._id, permission: 'EDIT' },
+    { deal: rejectedDeal._id, salesRep: newOwner._id, permission: 'VIEW' },
+  ])
+
+  let response: Awaited<ReturnType<typeof request>>
+  await setCollectionValidator(DealActivity.collection.name, {
+    deal: { $ne: rejectedDeal._id },
+  })
+  try {
+    response = await request(app)
+      .post('/api/deals/bulk/reassign')
+      .set('Authorization', `Bearer ${bearerToken(manager)}`)
+      .send({
+        dealIds: [successfulDeal._id.toString(), rejectedDeal._id.toString()],
+        ownerSalesRepId: newOwner._id.toString(),
+      })
+  } finally {
+    await setCollectionValidator(DealActivity.collection.name, {})
+  }
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(response.body.summary, { successCount: 1, rejectionCount: 1 })
+  assert.deepEqual(
+    response.body.results.map((result: { status: string }) => result.status),
+    ['succeeded', 'rejected'],
+  )
+  assert.equal(response.body.results[0].dealId, successfulDeal._id.toString())
+  assert.equal(response.body.results[1].dealId, rejectedDeal._id.toString())
+  assert.equal(response.body.results[1].error.statusCode, 500)
+
+  assert.equal(
+    (await Deal.findById(successfulDeal._id))?.ownerSalesRep.toString(),
+    newOwner._id.toString(),
+  )
+  assert.equal(
+    await DealCollaborator.countDocuments({ deal: successfulDeal._id, salesRep: newOwner._id }),
+    0,
+  )
+  assert.equal(
+    await DealActivity.countDocuments({
+      deal: successfulDeal._id,
+      type: 'OWNER_REASSIGNED',
+      actor: manager._id,
+      previousOwner: owner._id,
+      newOwner: newOwner._id,
+    }),
+    1,
+  )
+  assert.equal(
+    await DealCollaborator.countDocuments({ deal: successfulDeal._id, salesRep: owner._id }),
+    0,
+  )
+
+  assert.equal(
+    (await Deal.findById(rejectedDeal._id))?.ownerSalesRep.toString(),
+    owner._id.toString(),
+  )
+  assert.equal(
+    await DealCollaborator.countDocuments({ deal: rejectedDeal._id, salesRep: newOwner._id }),
+    1,
+  )
+  assert.equal(
+    await DealActivity.countDocuments({
+      deal: rejectedDeal._id,
+      type: 'OWNER_REASSIGNED',
+    }),
+    0,
+  )
+})
+
+test('Bulk stage advancement preserves EDIT access, forward validation, and closure state', async () => {
+  const manager = await createTestUser('MANAGER', 'bulk-stage-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'bulk-stage-owner@example.com')
+  const viewer = await createTestUser('SALES_REP', 'bulk-stage-viewer@example.com')
+  const editor = await createTestUser('SALES_REP', 'bulk-stage-editor@example.com')
+  const unrelated = await createTestUser('SALES_REP', 'bulk-stage-unrelated@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const managerDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  const ownerDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  const viewerDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  const editorDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  const unrelatedDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  const invalidStageResponse = await request(app)
+    .post('/api/deals/bulk/stage')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({ dealIds: [managerDeal._id.toString()], stage: 'CLOSED' })
+  const duplicateIdsResponse = await request(app)
+    .post('/api/deals/bulk/stage')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({
+      dealIds: [managerDeal._id.toString(), managerDeal._id.toString()],
+      stage: 'QUALIFIED',
+    })
+  assert.equal(invalidStageResponse.status, 400)
+  assert.equal(duplicateIdsResponse.status, 400)
+  await DealCollaborator.create([
+    { deal: viewerDeal._id, salesRep: viewer._id, permission: 'VIEW' },
+    { deal: editorDeal._id, salesRep: editor._id, permission: 'EDIT' },
+  ])
+
+  const cases = [
+    { user: manager, deal: managerDeal, status: 'succeeded' },
+    { user: owner, deal: ownerDeal, status: 'succeeded' },
+    { user: viewer, deal: viewerDeal, status: 'rejected' },
+    { user: editor, deal: editorDeal, status: 'succeeded' },
+    { user: unrelated, deal: unrelatedDeal, status: 'rejected' },
+  ]
+  for (const { user, deal, status } of cases) {
+    const response = await request(app)
+      .post('/api/deals/bulk/stage')
+      .set('Authorization', `Bearer ${bearerToken(user)}`)
+      .send({ dealIds: [deal._id.toString()], stage: 'QUALIFIED' })
+    assert.equal(response.status, 200)
+    assert.equal(response.body.results[0].status, status)
+  }
+
+  const closedDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEGOTIATION')
+  const closeResponse = await request(app)
+    .post('/api/deals/bulk/stage')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({ dealIds: [closedDeal._id.toString()], stage: 'WON' })
+  assert.equal(closeResponse.body.results[0].status, 'succeeded')
+  assert.equal(closeResponse.body.results[0].deal.stageBeforeClosure, 'NEGOTIATION')
+  const backwardResponse = await request(app)
+    .post('/api/deals/bulk/stage')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({ dealIds: [closedDeal._id.toString()], stage: 'PROPOSAL' })
+  assert.equal(backwardResponse.body.results[0].status, 'rejected')
+  assert.equal((await Deal.findById(closedDeal._id))?.stage, 'WON')
+  const backwardDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'QUALIFIED')
+  const rejectedBackward = await request(app)
+    .post('/api/deals/bulk/stage')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+    .send({ dealIds: [backwardDeal._id.toString()], stage: 'NEW' })
+  assert.equal(rejectedBackward.body.results[0].status, 'rejected')
+  assert.equal((await Deal.findById(backwardDeal._id))?.stage, 'QUALIFIED')
+
+  for (const { user, deal, status } of cases) {
+    const persisted = await Deal.findById(deal._id)
+    assert.ok(persisted)
+    assert.equal(persisted.stage, status === 'succeeded' ? 'QUALIFIED' : 'NEW')
+  }
+  assert.equal(
+    await DealActivity.countDocuments({ deal: editorDeal._id, type: 'STAGE_CHANGED' }),
+    1,
+  )
+  assert.equal(await DealActivity.countDocuments({ deal: viewerDeal._id }), 0)
+})
+
+test('Bulk stage activity failures roll back only the failing Deal', async () => {
+  const manager = await createTestUser('MANAGER', 'bulk-stage-rollback-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'bulk-stage-rollback-owner@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const successfulDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  const rejectedDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+
+  let response: Awaited<ReturnType<typeof request>>
+  await setCollectionValidator(DealActivity.collection.name, {
+    deal: { $ne: rejectedDeal._id },
+  })
+  try {
+    response = await request(app)
+      .post('/api/deals/bulk/stage')
+      .set('Authorization', `Bearer ${bearerToken(manager)}`)
+      .send({
+        dealIds: [successfulDeal._id.toString(), rejectedDeal._id.toString()],
+        stage: 'QUALIFIED',
+      })
+  } finally {
+    await setCollectionValidator(DealActivity.collection.name, {})
+  }
+
+  assert.equal(response.body.summary.successCount, 1)
+  assert.equal(response.body.summary.rejectionCount, 1)
+  assert.equal((await Deal.findById(successfulDeal._id))?.stage, 'QUALIFIED')
+  assert.equal((await Deal.findById(rejectedDeal._id))?.stage, 'NEW')
+  assert.equal(await DealActivity.countDocuments({ deal: successfulDeal._id }), 1)
+  assert.equal(await DealActivity.countDocuments({ deal: rejectedDeal._id }), 0)
+})
+
+test('Concurrent bulk operations do not create duplicate activities', async () => {
+  const manager = await createTestUser('MANAGER', 'bulk-concurrency-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'bulk-concurrency-owner@example.com')
+  const newOwner = await createTestUser('SALES_REP', 'bulk-concurrency-new@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const stageDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  const ownerDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+
+  const stageResponses = await Promise.all([
+    request(app)
+      .post('/api/deals/bulk/stage')
+      .set('Authorization', `Bearer ${bearerToken(owner)}`)
+      .send({ dealIds: [stageDeal._id.toString()], stage: 'QUALIFIED' }),
+    request(app)
+      .post('/api/deals/bulk/stage')
+      .set('Authorization', `Bearer ${bearerToken(owner)}`)
+      .send({ dealIds: [stageDeal._id.toString()], stage: 'QUALIFIED' }),
+  ])
+  assert.ok(stageResponses.every((response) => response.status === 200))
+  assert.equal(
+    stageResponses.flatMap((response) => response.body.results)
+      .filter((result) => result.status === 'succeeded').length,
+    1,
+  )
+  assert.equal(await DealActivity.countDocuments({ deal: stageDeal._id, type: 'STAGE_CHANGED' }), 1)
+
+  const reassignmentResponses = await Promise.all([
+    request(app)
+      .post('/api/deals/bulk/reassign')
+      .set('Authorization', `Bearer ${bearerToken(manager)}`)
+      .send({ dealIds: [ownerDeal._id.toString()], ownerSalesRepId: newOwner._id.toString() }),
+    request(app)
+      .post('/api/deals/bulk/reassign')
+      .set('Authorization', `Bearer ${bearerToken(manager)}`)
+      .send({ dealIds: [ownerDeal._id.toString()], ownerSalesRepId: newOwner._id.toString() }),
+  ])
+  assert.ok(reassignmentResponses.every((response) => response.status === 200))
+  const ownerResults = reassignmentResponses.flatMap((response) => response.body.results)
+  assert.equal(ownerResults.filter((result) => result.status === 'succeeded').length, 2)
+  assert.equal(ownerResults.filter((result) => result.changed).length, 1)
+  assert.equal(
+    await DealActivity.countDocuments({ deal: ownerDeal._id, type: 'OWNER_REASSIGNED' }),
+    1,
+  )
+})
+
+test('CSV export streams only open visible Deals and escapes spreadsheet formulas', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-csv-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-csv-owner@example.com')
+  const collaborator = await createTestUser('SALES_REP', 'deal-csv-collaborator@example.com')
+  const unrelated = await createTestUser('SALES_REP', 'deal-csv-unrelated@example.com')
+  const outsider = await createTestUser('SALES_REP', 'deal-csv-outsider@example.com')
+  const formulaCompany = await createTestCompany(owner._id.toString(), '=1+2,"Company"')
+  const otherCompany = await createTestCompany(unrelated._id.toString(), 'Private Company')
+  const ownedDeal = await createDiscoveryDeal(owner._id.toString(), formulaCompany._id.toString(), {
+    title: '=1+1,"quoted"',
+    value: '1234.5600',
+    stage: 'NEW',
+  })
+  const collaboratorDeal = await createDealAtStage(
+    unrelated._id.toString(),
+    otherCompany._id.toString(),
+    'PROPOSAL',
+  )
+  const hiddenDeal = await createDealAtStage(
+    unrelated._id.toString(),
+    otherCompany._id.toString(),
+    'NEW',
+  )
+  const closedDeal = await createDealAtStage(
+    owner._id.toString(),
+    formulaCompany._id.toString(),
+    'NEGOTIATION',
+  )
+  const legacyDealId = new mongoose.default.Types.ObjectId()
+  await mongoose.default.connection.collection('deals').insertOne({
+    _id: legacyDealId,
+    title: 'Legacy open Deal',
+    value: mongoose.default.Types.Decimal128.fromString('15.000'),
+    expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: owner._id,
+    company: formulaCompany._id,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  })
+  await DealCollaborator.create({
+    deal: collaboratorDeal._id,
+    salesRep: collaborator._id,
+    permission: 'VIEW',
+  })
+  await CompanyCollaborator.create({
+    company: otherCompany._id,
+    salesRep: collaborator._id,
+    permission: 'VIEW',
+  })
+  await Deal.updateOne({ _id: closedDeal._id }, { $set: { stage: 'WON' } })
+
+  const managerExport = await request(app)
+    .get('/api/deals/export.csv')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+  const collaboratorExport = await request(app)
+    .get('/api/deals/export.csv')
+    .set('Authorization', `Bearer ${bearerToken(collaborator)}`)
+  const unrelatedExport = await request(app)
+    .get('/api/deals/export.csv')
+    .set('Authorization', `Bearer ${bearerToken(outsider)}`)
+
+  assert.equal(managerExport.status, 200)
+  assert.match(managerExport.headers['content-type'], /text\/csv/)
+  assert.match(managerExport.headers['content-disposition'], /attachment/)
+  assert.match(managerExport.text, /^dealId,title,companyName,ownerSalesRepId,stage,value,expectedCloseDate\r\n/)
+  assert.ok(managerExport.text.includes(ownedDeal._id.toString()))
+  assert.ok(managerExport.text.includes(collaboratorDeal._id.toString()))
+  assert.ok(managerExport.text.includes(hiddenDeal._id.toString()))
+  assert.ok(managerExport.text.includes(legacyDealId.toString()))
+  const legacyRow = managerExport.text
+    .split('\r\n')
+    .find((row: string) => row.includes(legacyDealId.toString()))
+  assert.ok(legacyRow)
+  assert.ok(legacyRow.includes('"Legacy open Deal"'))
+  assert.ok(legacyRow.includes('"NEW","15.000","2030-10-25T00:00:00.000Z"'))
+  assert.ok(!managerExport.text.includes(closedDeal._id.toString()))
+  assert.ok(managerExport.text.includes(`"'=1+1,""quoted"""`))
+  assert.ok(managerExport.text.includes(`"'=1+2,""Company"""`))
+  assert.ok(managerExport.text.includes('"1234.5600"'))
+  assert.ok(!managerExport.text.includes('weightedValue'))
+
+  assert.equal(collaboratorExport.status, 200)
+  assert.ok(collaboratorExport.text.includes(collaboratorDeal._id.toString()))
+  assert.ok(!collaboratorExport.text.includes(ownedDeal._id.toString()))
+  assert.ok(!collaboratorExport.text.includes(hiddenDeal._id.toString()))
+  assert.equal(unrelatedExport.status, 200)
+  assert.ok(!unrelatedExport.text.includes(collaboratorDeal._id.toString()))
+  assert.ok(!unrelatedExport.text.includes(hiddenDeal._id.toString()))
 })

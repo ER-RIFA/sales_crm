@@ -2,8 +2,11 @@ import { Router } from 'express'
 import {
   addDealCollaboratorRecord,
   addDealNoteRecord,
+  bulkAdvanceDealsRecord,
+  bulkReassignDealsRecord,
   createDealRecord,
   deleteDealRecord,
+  exportDealsCsvRecord,
   getDealRecord,
   listDealCollaboratorRecords,
   listDealActivityRecords,
@@ -20,6 +23,14 @@ export const dealRoutes = Router()
 
 dealRoutes.post('/', authenticate, createDealRecord)
 dealRoutes.get('/', authenticate, listDealRecords)
+dealRoutes.post(
+  '/bulk/reassign',
+  authenticate,
+  authorizeRoles('MANAGER'),
+  bulkReassignDealsRecord,
+)
+dealRoutes.post('/bulk/stage', authenticate, bulkAdvanceDealsRecord)
+dealRoutes.get('/export.csv', authenticate, exportDealsCsvRecord)
 dealRoutes.get('/:dealId/collaborators', authenticate, listDealCollaboratorRecords)
 dealRoutes.post('/:dealId/notes', authenticate, addDealNoteRecord)
 dealRoutes.get('/:dealId/activity', authenticate, listDealActivityRecords)

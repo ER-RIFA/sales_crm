@@ -4,6 +4,19 @@ import { DEAL_STAGES } from '../types/dealLifecycle.ts'
 
 const objectIdSchema = z.string().regex(/^[\da-f]{24}$/i)
 
+const dealIdsSchema = z
+  .array(objectIdSchema)
+  .min(1)
+  .max(100, 'must contain at most 100 Deal IDs')
+  .superRefine((dealIds, context) => {
+    if (new Set(dealIds.map((dealId) => dealId.toLowerCase())).size !== dealIds.length) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Deal IDs must be unique.',
+      })
+    }
+  })
+
 const decimalValueSchema = z
   .string()
   .trim()
@@ -44,6 +57,20 @@ export const transitionDealStageSchema = z
   .object({
     stage: z.enum(DEAL_STAGES),
     reason: z.string().optional(),
+  })
+  .strict()
+
+export const bulkReassignDealsSchema = z
+  .object({
+    dealIds: dealIdsSchema,
+    ownerSalesRepId: objectIdSchema,
+  })
+  .strict()
+
+export const bulkAdvanceDealsSchema = z
+  .object({
+    dealIds: dealIdsSchema,
+    stage: z.enum(DEAL_STAGES),
   })
   .strict()
 
@@ -91,5 +118,7 @@ export const listDealsQuerySchema = z
 export type CreateDealInput = z.infer<typeof createDealSchema>
 export type UpdateDealInput = z.infer<typeof updateDealSchema>
 export type TransitionDealStageInput = z.infer<typeof transitionDealStageSchema>
+export type BulkReassignDealsInput = z.infer<typeof bulkReassignDealsSchema>
+export type BulkAdvanceDealsInput = z.infer<typeof bulkAdvanceDealsSchema>
 export type AddDealNoteInput = z.infer<typeof addDealNoteSchema>
 export type ListDealsQuery = z.infer<typeof listDealsQuerySchema>

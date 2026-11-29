@@ -94,6 +94,24 @@ collaborate on, including VIEW collaborators. Company collaborator access
 does not grant Deal access. Results include safe Deal fields and the related
 Company name only, with `_id` as a deterministic sort tie-breaker.
 
+Bulk operations use `POST /api/deals/bulk/reassign` and
+`POST /api/deals/bulk/stage`. Reassignment is Manager-only; stage advancement
+uses the existing EDIT access and lifecycle-transition checks. Requests contain
+1–100 unique Deal IDs. The service processes them in order, giving each Deal an
+independent transaction and returning a result for every item plus success and
+rejection counts. A failure rolls back only its own Deal update/activity/
+collaborator cleanup; other completed items remain committed. The maximum batch
+size bounds transaction count and request work.
+
+`GET /api/deals/export.csv` streams open Deals from MongoDB using the same
+Manager/owner/Deal-collaborator visibility as discovery. It excludes `WON` and
+`LOST`, treats a missing legacy stage as `NEW`, and does not infer access from
+Company collaboration. CSV text is quoted and escaped, and user-controlled
+text that could be interpreted as a spreadsheet formula is prefixed safely.
+Decimal128 values are emitted as strings without JavaScript `Number`
+conversion. The CSV currently omits weighted values because no authoritative
+stage probability mapping or rounding rule has been supplied.
+
 Company and Deal access checks are independent: Company collaboration does not
 grant access to its Deals, and Deal collaboration does not grant access to the
 associated Company. Non-Managers cannot access archived Companies, including
@@ -108,12 +126,14 @@ The backend needs `MONGODB_URI`, `JWT_SECRET`, and `JWT_EXPIRY` from its
 environment. An Atlas URI, hosting setup, and production deployment are not
 stored in this repository.
 
-## Stage 3B boundary
+## Deal lifecycle and Stage 6 boundary
 
 Company, Deal, and collaborator management are available through the backend
 API. Deal stage transitions record activity in the same transaction as the
 conditional stage update, and Deal creation activity is transactional.
 Managers can reopen closed Deals by restoring the stored pre-closure stage;
 the reopening update and `DEAL_REOPENED` activity are transactional. Alerts,
-analytics, CSV export, and a production login UI remain unimplemented. The
-frontend foundation is unchanged.
+dashboard analytics, and overdue alerts remain unimplemented. The CSV export
+and bulk Deal operations are implemented; weighted-value export awaits the
+authoritative probability and rounding rules. The production login UI remains
+unimplemented, and the frontend foundation is unchanged.
