@@ -81,8 +81,10 @@
   `SALES_REP` User. Sales Reps automatically own Deals they create; Managers
   assign a valid Sales Rep at creation and are the only users who can transfer
   existing Deal ownership.
-- **Chose:** Managers can access all Deals. Sales Reps can access only their
-  own Deals. Only a Deal owner or a Manager can delete it.
+- **Chose:** Managers can access all Deals. Sales Reps can access Deals they
+  own or on which they have Deal collaboration; VIEW and EDIT collaborators
+  can read, and only EDIT collaborators can update ordinary business fields.
+  Only a Deal owner or a Manager can delete it.
 - **Why:** Ownership and access are enforced by the backend on list, detail,
   update, and delete operations rather than by client-side filtering.
 
@@ -112,3 +114,40 @@
   accidental disclosure through the Company–Deal relationship. Transactions
   keep ownership changes and Deal deletion consistent with relationship
   cleanup; startup waits for unique indexes before serving requests.
+
+## Decision 12 — Dashboard historical closure counting
+
+- **Chose:** Count distinct Deal IDs per outcome per UTC month and per week,
+  using `STAGE_CHANGED` DealActivity records whose destination is `WON` or
+  `LOST`. Reopening is not a closure; a later closure can count in a later
+  reporting period.
+- **Rejected:** Counting raw closure activity events as dashboard totals.
+- **Why:** Repeated closure events for the same Deal within one reporting
+  period should not inflate dashboard deal counts. Counting distinct Deals
+  per period also keeps monthly outcome totals and weekly won buckets
+  consistent with the dashboard's metric descriptions.
+
+## Decision 13 — Past-due Deal alerts
+
+- **Chose:** A Deal becomes past due at the start of the UTC calendar day
+  after its expected close date. Deals due today are not overdue. Missing
+  legacy stages are treated as `NEW`; `WON` and `LOST` are closed.
+- **Chose:** Reuse the shared Deal visibility rules for listing: Managers see
+  all eligible Deals, and Sales Reps see owned or Deal-collaborated Deals
+  (VIEW or EDIT). Company-only collaboration grants no Deal visibility.
+- **Chose:** Store dismissal context on Deal as internal owner and expected
+  close date fields instead of creating an Alert collection or DealActivity
+  event. Only the current owner can dismiss; dismissal is idempotent and does
+  not change Deal `updatedAt`.
+- **Chose:** Track dismissal-context mutations with an internal monotonic
+  `pastDueContextVersion`, defaulting to zero for new and legacy Deals.
+  Increment it for each update that actually changes the expected close date
+  or owner; do not increment it for no-op updates, dismissals, or stage changes.
+- **Chose:** Clear dismissal only when expected close date or owner actually
+  changes, including ordinary edits, Manager transfers, and bulk
+  reassignment. Closing removes the alert; reopening preserves a matching
+  dismissal. Deletion removes the embedded state.
+- **Why:** The embedded context persists across refreshes and is naturally
+  removed with the Deal. Binding it to the relevant owner/date makes old
+  dismissals ineffective after meaningful changes without resetting on
+  no-op updates or reopening.

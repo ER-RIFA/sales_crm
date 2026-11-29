@@ -5,6 +5,7 @@ import { DealActivity, type DealActivityDocument } from '../models/DealActivity.
 import { DealCollaborator } from '../models/DealCollaborator.ts'
 import { User, type UserRole } from '../models/User.ts'
 import { HttpError } from '../errors/HttpError.ts'
+import { addDealVisibilityStages } from './dealVisibility.ts'
 import type { SafeCollaborator } from '../types/collaboration.ts'
 import type { DealActivityType } from '../types/dealActivity.ts'
 import {
@@ -175,37 +176,6 @@ function validateDealId(dealId: string): void {
   }
 }
 
-function addDealVisibilityStages(pipeline: PipelineStage[], auth: DealAuth): void {
-  if (auth.role === 'MANAGER') {
-    return
-  }
-
-  const userId = new Types.ObjectId(auth.userId)
-  pipeline.push(
-    { $match: { ownerSalesRep: userId } },
-    {
-      $unionWith: {
-        coll: DealCollaborator.collection.name,
-        pipeline: [
-          { $match: { salesRep: userId } },
-          {
-            $lookup: {
-              from: Deal.collection.name,
-              localField: 'deal',
-              foreignField: '_id',
-              as: 'accessibleDeal',
-            },
-          },
-          { $unwind: '$accessibleDeal' },
-          { $replaceRoot: { newRoot: '$accessibleDeal' } },
-        ],
-      },
-    },
-    { $group: { _id: '$_id', deal: { $first: '$$ROOT' } } },
-    { $replaceRoot: { newRoot: '$deal' } },
-  )
-}
-
 async function findAccessibleDeal(
   dealId: string,
   auth: DealAuth,
@@ -315,6 +285,9 @@ async function updateDealInTransaction(
     : undefined
   const ownerChanged = newOwner !== undefined &&
     previousOwner.toString() !== newOwner.toString()
+  const expectedCloseDateChanged =
+    input.expectedCloseDate !== undefined &&
+    currentDeal.expectedCloseDate.getTime() !== input.expectedCloseDate.getTime()
   const { companyId, ownerSalesRepId, value, ...dealFields } = input
   const hasOtherUpdates =
     Object.keys(dealFields).length > 0 || company !== undefined || value !== undefined
@@ -335,6 +308,11 @@ async function updateDealInTransaction(
       deal: currentDeal._id,
       salesRep: newOwner,
     }).session(session)
+  }
+  if (ownerChanged || expectedCloseDateChanged) {
+    currentDeal.pastDueDismissedBy = null
+    currentDeal.pastDueDismissedForExpectedCloseDate = null
+    currentDeal.pastDueContextVersion = (currentDeal.pastDueContextVersion ?? 0) + 1
   }
   await currentDeal.save({ session })
 
@@ -723,7 +701,48 @@ export async function updateDeal(
     auth.role === 'MANAGER' && input.ownerSalesRepId
       ? await findSalesRep(input.ownerSalesRepId)
       : undefined
+  const ownerChanged =
+    ownerSalesRep !== undefined &&
+    deal.ownerSalesRep.toString() !== ownerSalesRep.toString()
+  const expectedCloseDateChanged =
+    input.expectedCloseDate !== undefined &&
+    deal.expectedCloseDate.getTime() !== input.expectedCloseDate.getTime()
   const { companyId, ownerSalesRepId, value, ...dealFields } = input
+
+  if (ownerChanged || expectedCloseDateChanged) {
+    const updateFields = {
+      ...dealFields,
+      pastDueDismissedBy: null,
+      pastDueDismissedForExpectedCloseDate: null,
+      ...(value !== undefined ? { value: decimal128(value) } : {}),
+      ...(company !== undefined ? { company } : {}),
+      ...(ownerSalesRep !== undefined ? { ownerSalesRep } : {}),
+    }
+
+    const contextVersion = deal.pastDueContextVersion ?? 0
+    const updatedDeal = await Deal.findOneAndUpdate(
+      {
+        _id: deal._id,
+        ownerSalesRep: deal.ownerSalesRep,
+        expectedCloseDate: deal.expectedCloseDate,
+        $expr: {
+          $eq: [
+            { $ifNull: ['$pastDueContextVersion', 0] },
+            contextVersion,
+          ],
+        },
+      },
+      {
+        $set: updateFields,
+        $inc: { pastDueContextVersion: 1 },
+      },
+      { new: true, runValidators: true },
+    )
+    if (!updatedDeal) {
+      throw new HttpError('Deal changed before its context could be updated.', 409)
+    }
+    return toSafeDeal(updatedDeal)
+  }
 
   Object.assign(deal, dealFields)
   if (value !== undefined) {
@@ -735,7 +754,6 @@ export async function updateDeal(
   if (ownerSalesRep !== undefined) {
     deal.ownerSalesRep = ownerSalesRep
   }
-
   await deal.save()
   return toSafeDeal(deal)
 }

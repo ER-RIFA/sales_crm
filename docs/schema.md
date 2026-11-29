@@ -57,15 +57,20 @@ delete company data or cascade to other collections.
 | `company` | ObjectId reference | Required; references exactly one Company |
 | `stage` | String enum | Required; one of `NEW`, `QUALIFIED`, `PROPOSAL`, `NEGOTIATION`, `WON`, or `LOST`; defaults to `NEW` |
 | `stageBeforeClosure` | String enum or null | Stores the Deal stage immediately before it is closed as `WON` or `LOST`; cleared after reopening |
+| `pastDueDismissedBy` | ObjectId reference or null | Internal dismissal context; records the owner identity for which a past-due alert was dismissed |
+| `pastDueDismissedForExpectedCloseDate` | Date or null | Internal dismissal context; records the expected close date for which the alert was dismissed |
+| `pastDueContextVersion` | Number | Internal monotonic context revision; defaults to `0`, including for legacy documents |
 | `createdAt` | Date | Added by Mongoose timestamps |
 | `updatedAt` | Date | Added by Mongoose timestamps |
 | `_id` | ObjectId | Added by MongoDB/Mongoose |
 
 The `{ ownerSalesRep: 1 }` and `{ company: 1 }` indexes support owner-scoped
-Deal lists and Company relationship lookups. Sales Reps can read and update
-only their own Deals. Managers can access every Deal. Reps become owners when
-they create Deals; Managers must assign a valid Sales Rep and are the only
-users who can transfer ownership. Only the owner or a Manager can delete.
+Deal lists and Company relationship lookups. Managers can access every Deal.
+Sales Reps can read Deals they own or collaborate on; EDIT collaborators can
+also update ordinary business fields. Company collaboration alone grants no
+Deal visibility. Reps become owners when they create Deals; Managers must
+assign a valid Sales Rep and are the only users who can transfer ownership.
+Only the owner or a Manager can delete.
 Manager ownership reassignment updates the owner, removes the incoming owner's
 collaborator membership, and records an `OWNER_REASSIGNED` activity in one
 transaction. The former owner is not automatically added as a collaborator.
@@ -80,6 +85,16 @@ Company. Reps can use only Companies they own; Managers can use any active
 Company. Existing Deals remain accessible after Company archival, and updates
 that do not change the Company remain allowed. Company archival does not
 modify or delete Deals.
+
+The `pastDueDismissed*` fields and `pastDueContextVersion` are internal-only:
+Deal create/update request schemas do not accept them, and ordinary Deal API
+responses do not serialize them. Dismissal fields default to null and the
+context version defaults to zero for new documents; missing versions on legacy
+documents are treated as zero. Each update that actually changes
+`expectedCloseDate` or `ownerSalesRep` clears both dismissal fields and
+increments the version once. Same-value updates do neither. Manager transfers
+and bulk reassignment use the shared transactional update path. Dismissal,
+stage changes, closing, and reopening do not increment the version.
 
 Stage changes use `PATCH /api/deals/:dealId/stage`; ordinary Deal updates cannot
 modify lifecycle fields. Allowed forward transitions are `NEW → QUALIFIED`,
@@ -146,6 +161,60 @@ cells are CSV-escaped and neutralized against spreadsheet formula injection.
 Weighted values are intentionally omitted until authoritative stage
 probabilities and rounding rules are provided; no probabilities are inferred.
 
+### Dashboard endpoint
+
+`GET /api/dashboard` requires authentication and returns:
+
+- `generatedAt` and `timezone: "UTC"`.
+- `openDeals: { count, byStage, byOwner }`, including all four open stages
+  (`NEW`, `QUALIFIED`, `PROPOSAL`, `NEGOTIATION`) with zero-count buckets.
+  A missing legacy Deal stage is treated as `NEW`. Owner entries expose only
+  `ownerSalesRepId`, `ownerName`, and `count`; missing or deleted User records
+  have a null name, and a missing owner reference has null ID and name.
+- `weightedPipelineValue: { status: "pending", value: null, reason }` because
+  authoritative stage probabilities and rounding rules are unavailable.
+- `dealsWonThisMonth` and `dealsLostThisMonth`, counted from qualifying
+  DealActivity events in the current UTC calendar month using
+  `[monthStart, nextMonthStart)`.
+- `dealsWonPerWeek`, exactly eight consecutive Monday-start UTC buckets,
+  including the current partial week and zero-filled weeks.
+
+The dashboard service starts its Deal aggregation with the shared Deal
+visibility stages before its facets and historical activity lookup. Managers
+see all Deals. Sales Reps see Deals they own or on which they have a VIEW or
+EDIT Deal collaborator relationship. Company-only collaboration does not
+grant Deal visibility, and Company archival does not exclude existing Deals.
+Historical activity is correlated to this visible Deal stream, so Deals
+deleted from the Deal collection and their retained activities are excluded.
+
+Historical closure events are `STAGE_CHANGED` activities with `toStage` equal
+to `WON` or `LOST`; reopen, backward-stage, note, and Deal `updatedAt` changes
+do not count. Counts deduplicate Deal IDs per outcome per month and per week,
+so repeated closures in a period count once. A Deal may count again in a later
+period after it is reopened and closed again. Weighted pipeline remains
+pending; no stage probabilities or rounding rules are guessed.
+
+### Past-due alert endpoints
+
+`GET /api/alerts/past-due` requires authentication and returns
+`{ generatedAt, count, alerts }`. `generatedAt` is the captured request time in
+UTC. Each alert contains only `dealId`, `title`, `expectedCloseDate`, `stage`,
+and `ownerSalesRepId`; `count` is the number of returned alerts. A Deal is
+eligible when it is open and its expected close date is before the start of
+today in UTC. Missing legacy stage is treated as `NEW`. The shared Deal
+visibility stages run before eligibility filters. Archived Companies do not
+exclude their Deals.
+
+`POST /api/alerts/past-due/:dealId/dismiss` is idempotent and returns HTTP 204
+when successful. Only the current Deal owner may dismiss, and the Deal must
+still be open and overdue. The atomic update checks the owner, expected close
+date, stage, and exact `pastDueContextVersion`, treating a missing legacy
+version as zero. A concurrent date or owner change invalidates the snapshot
+even if that value later changes back. Mongoose timestamps are disabled for
+this operation. Reopening does not clear dismissal context; changing the
+expected close date or owner does. Deleting the Deal removes its embedded
+state. Dismissals are not DealActivity events.
+
 ### Collaborator collections
 
 | Collection | Fields | Indexes |
@@ -191,17 +260,19 @@ must use model creation and must not expose raw collection mutation.
 The notes endpoint performs a single activity insertion without a transaction;
 it does not expose activity update or delete operations.
 
-## Planned models — not implemented
+## Alert storage
 
-- **Alert** — no collection or fields implemented.
+No separate Alert collection is used. Dismissal context is embedded in the
+Deal document; no alert fields are exposed through ordinary Deal responses.
 
 Deal stage transitions are available through a dedicated API path with
 adjacency and backward-reason validation. Successful stage changes record
 `STAGE_CHANGED` or `STAGE_MOVED_BACK` activity in the same transaction as the
 conditional Deal update. The update compares against the stage used for
 validation, and a stale transition does not create an activity. Deal creation
-activity is also recorded transactionally. Manager reopening is implemented;
-alerts have not been implemented.
+activity is also recorded transactionally. Manager reopening and past-due
+alert listing/dismissal are implemented; alert dismissals do not modify this
+append-only activity history.
 
 ## Scaling considerations
 

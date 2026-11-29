@@ -133,3 +133,29 @@ for the collaborator indexes before accepting requests.
 
 Deal lifecycle/stages, activity history, search/filtering, sorting, pagination,
 bulk actions, CSV export, dashboards, and overdue alerts remain unimplemented.
+
+## Stage 7A Dashboard backend
+
+### Summary of the approved implementation prompt
+
+The approved request was to implement the authenticated Stage 7A dashboard
+backend using shared Deal visibility, open Deal metrics, UTC monthly closure
+counts, and eight Monday-start weekly WON buckets. It required distinct Deal
+counting per reporting period, exclusion of deleted Deals, pending weighted
+pipeline while probabilities and rounding rules are unavailable, integration
+tests, and documentation updates. This is a summary, not a verbatim quotation.
+
+### What was implemented
+
+The authenticated `GET /api/dashboard` backend endpoint, visibility-first
+MongoDB aggregation, distinct historical closure metrics, zero-filled weekly
+results, pending weighted-pipeline response, integration tests, and related
+architecture/schema/decision documentation.
+
+### Corrections and verification
+
+The history lookup uses the next UTC month boundary as its exclusive upper
+bound, while the weekly facet additionally limits events to the captured
+request time so the current-week bucket remains partial. This preserves the
+specified month interval and chart semantics. The requested backend test run
+has not yet been performed; test results remain pending review.

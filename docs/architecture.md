@@ -2,10 +2,12 @@
 
 ## Current components
 
-- **Frontend:** React, TypeScript, Vite, and Tailwind CSS. It remains a small
-  landing page and runs independently from the backend during development.
+- **Frontend:** React, TypeScript, Vite, and Tailwind CSS. The dashboard landing
+  view and minimal login integration are implemented; past-due alert navigation
+  and display remain for the frontend phase.
 - **Backend:** Node.js and Express 5 with TypeScript. It exposes health,
-  authentication, Company, Deal, and collaborator REST endpoints.
+  authentication, Company, Deal, collaborator, dashboard, and past-due alert
+  REST endpoints.
 - **Database:** MongoDB Atlas, accessed through Mongoose. The backend reads its
   connection string from `MONGODB_URI` and does not listen for requests until
   MongoDB and the User email index are ready.
@@ -51,8 +53,10 @@ The protected Deal endpoints are `POST /api/deals`, `GET /api/deals`,
 `DELETE /api/deals/:dealId`. A Deal references exactly one Company and one
 owning Sales Rep. Sales Reps become owners of Deals they create; Managers must
 assign a valid Sales Rep and are the only users who can transfer ownership.
-Managers can access every Deal, while Sales Reps can access only Deals they
-own. Only the owner or a Manager can delete a Deal.
+Managers can access every Deal, while Sales Reps can access Deals they own or
+collaborate on. VIEW collaborators can read and EDIT collaborators can read
+and update ordinary business fields. Company collaboration does not grant Deal
+visibility. Only the owner or a Manager can delete a Deal.
 
 Deal monetary values are stored as MongoDB Decimal128 and accepted/returned as
 decimal strings, without conversion through JavaScript `Number`. Requests use
@@ -112,6 +116,53 @@ Decimal128 values are emitted as strings without JavaScript `Number`
 conversion. The CSV currently omits weighted values because no authoritative
 stage probability mapping or rounding rule has been supplied.
 
+`GET /api/dashboard` is an authenticated, read-only endpoint backed by a
+dedicated dashboard service. It reports the visible open Deal count and
+breakdowns by stage and owner, current-month WON and LOST totals, and an
+eight-week WON chart. The service applies the shared Deal visibility pipeline
+before its aggregation facets and correlated DealActivity lookups. Managers
+see all Deals; Sales Reps see owned Deals and Deals with VIEW or EDIT Deal
+collaboration. Company-only collaboration grants no Deal visibility, and
+Company archival does not remove existing Deals. Deleted Deals are excluded,
+including their retained activity history, because historical lookups start
+from the visible Deal set.
+
+Reporting uses UTC. Monthly closure totals use the current month's half-open
+calendar interval from the first day at 00:00 UTC through (but not including)
+the first day of the next month. The weekly chart has exactly eight consecutive
+Monday-start UTC buckets, including the current partial week, with empty
+weeks zero-filled. Closure counts use `STAGE_CHANGED` activities whose
+`toStage` is `WON` or `LOST`, and count distinct Deal IDs per outcome/month or
+per week. Reopening does not count; a later closure may count again in its
+later reporting period. Weighted pipeline value remains explicitly pending
+with a null value until authoritative stage probabilities and rounding rules
+are available; no probabilities or weighted amounts are inferred.
+
+## Past-due Deal alerts
+
+`GET /api/alerts/past-due` and
+`POST /api/alerts/past-due/:dealId/dismiss` require authentication. The list
+uses the shared Deal visibility rules before filtering: Managers see all
+qualifying Deals, while Sales Reps see owned Deals and Deals with VIEW or EDIT
+Deal collaboration. Company-only collaboration grants no Deal visibility.
+Archived Companies do not hide their existing Deals.
+
+A Deal is open unless its stage is `WON` or `LOST`; a legacy Deal without a
+stage is treated as `NEW`. It becomes past due at 00:00 UTC on the calendar day
+after its expected close date. Therefore Deals due today are not yet past due.
+The list captures one request time and returns a count matching the returned
+safe alert fields.
+
+Dismissal is stored on the Deal in internal `pastDueDismissedBy` and
+`pastDueDismissedForExpectedCloseDate` fields. Only the current Deal owner can
+dismiss an open, past-due alert; Manager role or collaborator access does not
+grant dismissal permission. Repeating a dismissal is idempotent and does not
+change the Deal's `updatedAt` or append a DealActivity. Changing the expected
+close date or owner clears dismissal context only when that value actually
+changes, including transactional Manager updates and bulk reassignment. A
+closed Deal is omitted; reopening it retains a matching dismissal. Deleting a
+Deal removes the embedded dismissal state with it.
+
 Company and Deal access checks are independent: Company collaboration does not
 grant access to its Deals, and Deal collaboration does not grant access to the
 associated Company. Non-Managers cannot access archived Companies, including
@@ -128,12 +179,15 @@ stored in this repository.
 
 ## Deal lifecycle and Stage 6 boundary
 
-Company, Deal, and collaborator management are available through the backend
-API. Deal stage transitions record activity in the same transaction as the
-conditional stage update, and Deal creation activity is transactional.
+Company, Deal, collaborator management, and dashboard analytics are available
+through the backend API. Deal stage transitions record activity in the same
+transaction as the conditional stage update, and Deal creation activity is
+transactional.
 Managers can reopen closed Deals by restoring the stored pre-closure stage;
-the reopening update and `DEAL_REOPENED` activity are transactional. Alerts,
-dashboard analytics, and overdue alerts remain unimplemented. The CSV export
-and bulk Deal operations are implemented; weighted-value export awaits the
-authoritative probability and rounding rules. The production login UI remains
-unimplemented, and the frontend foundation is unchanged.
+the reopening update and `DEAL_REOPENED` activity are transactional. Alerts
+are implemented as authenticated backend endpoints with owner-only persistent
+dismissal. The CSV export and bulk Deal operations are implemented; weighted-
+value export and dashboard weighting await authoritative probability and
+rounding rules. The dashboard frontend and minimal login integration are
+implemented; past-due alert navigation and display remain for the frontend
+phase.

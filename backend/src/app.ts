@@ -2,6 +2,8 @@ import express, { type ErrorRequestHandler } from 'express'
 import { authRoutes } from './routes/authRoutes.ts'
 import { companyRoutes } from './routes/companyRoutes.ts'
 import { dealRoutes } from './routes/dealRoutes.ts'
+import { dashboardRoutes } from './routes/dashboardRoutes.ts'
+import { alertRoutes } from './routes/alertRoutes.ts'
 import { HttpError } from './errors/HttpError.ts'
 
 export const app = express()
@@ -15,6 +17,8 @@ app.get('/api/health', (_request, response) => {
 app.use('/api/auth', authRoutes)
 app.use('/api/companies', companyRoutes)
 app.use('/api/deals', dealRoutes)
+app.use('/api/dashboard', dashboardRoutes)
+app.use('/api/alerts', alertRoutes)
 
 const errorHandler: ErrorRequestHandler = (error, _request, response, next) => {
   if (response.headersSent) {
