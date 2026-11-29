@@ -106,6 +106,20 @@ read access, including VIEW collaborators. It is returned in ascending
 `createdAt`, then `_id` order. Both endpoints serialize activity fields from an
 explicit allowlist, and actor data contains only `id` and `name`.
 
+`GET /api/deals` lists Deals accessible to the authenticated viewer across
+Companies. Optional query parameters are `search` (case-insensitive substring
+across Deal title and Company name), `companyId`, `stage`, `ownerSalesRepId`,
+`sortBy` (`value`, `expectedCloseDate`, or `updatedAt`), `sortOrder` (`asc` or
+`desc`), `page`, and `pageSize`. Defaults are page 1, page size 25, sort by
+`updatedAt` descending; page size is capped at 100. Sorting uses `_id` as an
+ascending tie-breaker. The response is `{ deals, pagination: { page, pageSize,
+total, totalPages } }`; each Deal retains the safe Deal fields and includes
+only the associated Company name as `companyName`. Visibility is applied
+before the remaining filters and the matching total is counted before
+pagination. Managers see all Deals; Sales Reps see Deals they own or
+collaborate on, including VIEW collaborators. Company collaboration alone
+does not grant Deal visibility.
+
 ### Collaborator collections
 
 | Collection | Fields | Indexes |

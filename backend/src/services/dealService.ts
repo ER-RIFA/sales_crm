@@ -1,4 +1,4 @@
-import mongoose, { Types, type ClientSession } from 'mongoose'
+import mongoose, { Types, type ClientSession, type PipelineStage } from 'mongoose'
 import { Company } from '../models/Company.ts'
 import { Deal, type DealDocument } from '../models/Deal.ts'
 import { DealActivity, type DealActivityDocument } from '../models/DealActivity.ts'
@@ -17,6 +17,7 @@ import type { AddCollaboratorInput } from '../validators/collaboratorValidators.
 import type {
   AddDealNoteInput,
   CreateDealInput,
+  ListDealsQuery,
   TransitionDealStageInput,
   UpdateDealInput,
 } from '../validators/dealValidators.ts'
@@ -37,6 +38,32 @@ export interface SafeDeal {
   stageBeforeClosure: DealStage | null
   createdAt: Date
   updatedAt: Date
+}
+
+export interface SafeDealListItem extends SafeDeal {
+  companyName: string | null
+}
+
+interface DealResponseFields {
+  _id: Types.ObjectId
+  title: string
+  value: Types.Decimal128
+  expectedCloseDate: Date
+  ownerSalesRep: Types.ObjectId
+  company: Types.ObjectId
+  stage: unknown
+  stageBeforeClosure: unknown
+  createdAt: Date
+  updatedAt: Date
+}
+
+interface DealDiscoveryRow extends DealResponseFields {
+  companyName: string | null
+}
+
+interface DealDiscoveryFacet {
+  deals: DealDiscoveryRow[]
+  total: Array<{ count: number }>
 }
 
 export interface SafeDealActivity {
@@ -95,7 +122,7 @@ function isReopenStage(stage: unknown): stage is DealStage {
   )
 }
 
-function toSafeDeal(deal: DealDocument): SafeDeal {
+function toSafeDeal(deal: DealResponseFields): SafeDeal {
   return {
     id: deal._id.toString(),
     title: deal.title,
@@ -208,22 +235,131 @@ function decimal128(value: string): Types.Decimal128 {
   return Types.Decimal128.fromString(value)
 }
 
-export async function listDeals(auth: DealAuth): Promise<SafeDeal[]> {
-  const collaboratorDealIds =
-    auth.role === 'MANAGER'
-      ? []
-      : await DealCollaborator.distinct('deal', { salesRep: auth.userId })
-  const filter =
-    auth.role === 'MANAGER'
-      ? {}
-      : {
-          $or: [
-            { ownerSalesRep: auth.userId },
-            { _id: { $in: collaboratorDealIds } },
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export async function listDeals(
+  input: ListDealsQuery,
+  auth: DealAuth,
+): Promise<{
+  deals: SafeDealListItem[]
+  pagination: { page: number; pageSize: number; total: number; totalPages: number }
+}> {
+  const pipeline: PipelineStage[] = []
+  if (auth.role !== 'MANAGER') {
+    const userId = new Types.ObjectId(auth.userId)
+    pipeline.push(
+      { $match: { ownerSalesRep: userId } },
+      {
+        $unionWith: {
+          coll: DealCollaborator.collection.name,
+          pipeline: [
+            { $match: { salesRep: userId } },
+            {
+              $lookup: {
+                from: Deal.collection.name,
+                localField: 'deal',
+                foreignField: '_id',
+                as: 'accessibleDeal',
+              },
+            },
+            { $unwind: '$accessibleDeal' },
+            { $replaceRoot: { newRoot: '$accessibleDeal' } },
           ],
-        }
-  const deals = await Deal.find(filter)
-  return deals.map(toSafeDeal)
+        },
+      },
+      { $group: { _id: '$_id', deal: { $first: '$$ROOT' } } },
+      { $replaceRoot: { newRoot: '$deal' } },
+    )
+  }
+
+  const filters: Record<string, unknown> = {}
+  if (input.companyId) {
+    filters.company = new Types.ObjectId(input.companyId)
+  }
+  if (input.stage) {
+    if (input.stage === 'NEW') {
+      filters.$or = [{ stage: 'NEW' }, { stage: { $exists: false } }]
+    } else {
+      filters.stage = input.stage
+    }
+  }
+  if (input.ownerSalesRepId) {
+    filters.ownerSalesRep = new Types.ObjectId(input.ownerSalesRepId)
+  }
+  if (Object.keys(filters).length > 0) {
+    pipeline.push({ $match: filters })
+  }
+
+  pipeline.push({
+    $lookup: {
+      from: Company.collection.name,
+      localField: 'company',
+      foreignField: '_id',
+      pipeline: [{ $project: { _id: 0, name: 1 } }],
+      as: 'companyInfo',
+    },
+  })
+  pipeline.push({
+    $unwind: { path: '$companyInfo', preserveNullAndEmptyArrays: true },
+  })
+
+  if (input.search) {
+    const search = new RegExp(escapeRegex(input.search), 'i')
+    pipeline.push({
+      $match: {
+        $or: [{ title: search }, { 'companyInfo.name': search }],
+      },
+    })
+  }
+
+  const direction = input.sortOrder === 'asc' ? 1 : -1
+  const sort: Record<string, 1 | -1> = {
+    [input.sortBy]: direction,
+    _id: 1,
+  }
+  const offset = (input.page - 1) * input.pageSize
+  pipeline.push({ $sort: sort })
+  pipeline.push({
+    $facet: {
+      deals: [
+        { $skip: offset },
+        { $limit: input.pageSize },
+        {
+          $project: {
+            _id: 1,
+            title: 1,
+            value: 1,
+            expectedCloseDate: 1,
+            ownerSalesRep: 1,
+            company: 1,
+            companyName: { $ifNull: ['$companyInfo.name', null] },
+            stage: 1,
+            stageBeforeClosure: 1,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        },
+      ],
+      total: [{ $count: 'count' }],
+    },
+  })
+
+  const [result] = await Deal.aggregate<DealDiscoveryFacet>(pipeline).allowDiskUse(true)
+  const total = result?.total[0]?.count ?? 0
+  return {
+    deals: (result?.deals ?? []).map((deal) => ({
+      ...toSafeDeal(deal),
+      companyName: deal.companyName,
+    })),
+    pagination: {
+      page: input.page,
+      pageSize: input.pageSize,
+      total,
+      totalPages: Math.ceil(total / input.pageSize),
+    },
+  }
 }
 
 export async function getDeal(dealId: string, auth: DealAuth): Promise<SafeDeal> {

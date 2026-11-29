@@ -119,6 +119,28 @@ async function createDealAtStage(
   })
 }
 
+async function createDiscoveryDeal(
+  ownerSalesRepId: string,
+  companyId: string,
+  options: {
+    id?: string
+    title?: string
+    value?: string
+    expectedCloseDate?: Date
+    stage?: DealStage
+  } = {},
+) {
+  return Deal.create({
+    ...(options.id ? { _id: new mongoose.default.Types.ObjectId(options.id) } : {}),
+    title: options.title ?? 'Discovery Deal',
+    value: mongoose.default.Types.Decimal128.fromString(options.value ?? '10.00'),
+    expectedCloseDate: options.expectedCloseDate ?? new Date('2030-10-25T00:00:00.000Z'),
+    ownerSalesRep: ownerSalesRepId,
+    company: companyId,
+    stage: options.stage ?? 'NEW',
+  })
+}
+
 async function setCollectionValidator(
   collectionName: string,
   validator: Record<string, unknown>,
@@ -137,8 +159,11 @@ function dealDetails(companyId: string) {
   }
 }
 
-function assertSafeDealResponse(deal: Record<string, unknown>): void {
-  assert.deepEqual(Object.keys(deal).sort(), [
+function assertSafeDealResponse(
+  deal: Record<string, unknown>,
+  includesCompanyName = false,
+): void {
+  const expectedKeys = [
     'companyId',
     'createdAt',
     'expectedCloseDate',
@@ -149,7 +174,11 @@ function assertSafeDealResponse(deal: Record<string, unknown>): void {
     'title',
     'updatedAt',
     'value',
-  ])
+  ]
+  if (includesCompanyName) {
+    expectedKeys.push('companyName')
+  }
+  assert.deepEqual(Object.keys(deal).sort(), expectedKeys.sort())
   for (const value of Object.values(deal)) {
     assert.equal(value === null || typeof value !== 'object', true)
   }
@@ -449,6 +478,279 @@ test('Managers access all Deals while Sales Reps access only their own', async (
   assert.equal(managerDetail.status, 200)
   assert.equal(managerDetail.body.deal.companyId, ownerCompany._id.toString())
   assert.notEqual(managerDetail.body.deal.companyId, otherCompany._id.toString())
+})
+
+test('Deal discovery preserves Manager, owner, and collaborator visibility in totals', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-discovery-access-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-discovery-access-owner@example.com')
+  const otherOwner = await createTestUser('SALES_REP', 'deal-discovery-access-other@example.com')
+  const viewer = await createTestUser('SALES_REP', 'deal-discovery-access-viewer@example.com')
+  const editor = await createTestUser('SALES_REP', 'deal-discovery-access-editor@example.com')
+  const unrelated = await createTestUser('SALES_REP', 'deal-discovery-access-unrelated@example.com')
+  const ownerCompany = await createTestCompany(owner._id.toString(), 'Discovery Owner Company')
+  const otherCompany = await createTestCompany(otherOwner._id.toString(), 'Discovery Other Company')
+  const ownDeal = await createDiscoveryDeal(owner._id.toString(), ownerCompany._id.toString())
+  const viewDeal = await createDiscoveryDeal(otherOwner._id.toString(), otherCompany._id.toString())
+  const editDeal = await createDiscoveryDeal(otherOwner._id.toString(), otherCompany._id.toString())
+  const hiddenDeal = await createDiscoveryDeal(otherOwner._id.toString(), otherCompany._id.toString())
+  await DealCollaborator.create([
+    { deal: viewDeal._id, salesRep: viewer._id, permission: 'VIEW' },
+    { deal: editDeal._id, salesRep: editor._id, permission: 'EDIT' },
+  ])
+
+  const listFor = async (user: typeof manager) =>
+    request(app).get('/api/deals').set('Authorization', `Bearer ${bearerToken(user)}`)
+  const managerList = await listFor(manager)
+  const ownerList = await listFor(owner)
+  const viewerList = await listFor(viewer)
+  const editorList = await listFor(editor)
+  const unrelatedList = await listFor(unrelated)
+  const unrelatedCompanySearch = await request(app)
+    .get('/api/deals')
+    .query({ search: 'Discovery Other Company' })
+    .set('Authorization', `Bearer ${bearerToken(unrelated)}`)
+  const viewerCompanySearch = await request(app)
+    .get('/api/deals')
+    .query({ search: 'Discovery Other Company' })
+    .set('Authorization', `Bearer ${bearerToken(viewer)}`)
+
+  assert.equal(managerList.body.pagination.total, 4)
+  assert.deepEqual(
+    managerList.body.deals.map((deal: { id: string }) => deal.id).sort(),
+    [ownDeal, viewDeal, editDeal, hiddenDeal].map((deal) => deal._id.toString()).sort(),
+  )
+  assert.deepEqual(
+    [...new Set(managerList.body.deals.map((deal: { companyName: string }) => deal.companyName))]
+      .sort(),
+    ['Discovery Other Company', 'Discovery Owner Company'],
+  )
+  assert.deepEqual(ownerList.body.deals.map((deal: { id: string }) => deal.id), [
+    ownDeal._id.toString(),
+  ])
+  assert.deepEqual(viewerList.body.deals.map((deal: { id: string }) => deal.id), [
+    viewDeal._id.toString(),
+  ])
+  assert.deepEqual(editorList.body.deals.map((deal: { id: string }) => deal.id), [
+    editDeal._id.toString(),
+  ])
+  assert.equal(unrelatedList.body.pagination.total, 0)
+  assert.deepEqual(unrelatedList.body.deals, [])
+  assert.equal(unrelatedCompanySearch.body.pagination.total, 0)
+  assert.deepEqual(unrelatedCompanySearch.body.deals, [])
+  assert.equal(viewerCompanySearch.body.pagination.total, 1)
+  assert.deepEqual(viewerCompanySearch.body.deals.map((deal: { id: string }) => deal.id), [
+    viewDeal._id.toString(),
+  ])
+})
+
+test('Deal discovery searches titles and Company names and combines filters server-side', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-discovery-filters-manager@example.com')
+  const ownerA = await createTestUser('SALES_REP', 'deal-discovery-filters-owner-a@example.com')
+  const ownerB = await createTestUser('SALES_REP', 'deal-discovery-filters-owner-b@example.com')
+  const acme = await createTestCompany(ownerA._id.toString(), 'Acme Northern')
+  const globex = await createTestCompany(ownerB._id.toString(), 'Globex West')
+
+  const annualDeal = await createDiscoveryDeal(ownerA._id.toString(), acme._id.toString(), {
+    title: 'Annual Renewal',
+    stage: 'PROPOSAL',
+  })
+  const wonDeal = await createDiscoveryDeal(ownerB._id.toString(), acme._id.toString(), {
+    title: 'Won Expansion',
+    stage: 'WON',
+  })
+  const globexDeal = await createDiscoveryDeal(ownerB._id.toString(), globex._id.toString(), {
+    title: 'Proposal Review',
+    stage: 'PROPOSAL',
+  })
+  const acmeProposal = await createDiscoveryDeal(ownerB._id.toString(), acme._id.toString(), {
+    title: 'Proposal Renewal',
+    stage: 'PROPOSAL',
+  })
+  const authorization = `Bearer ${bearerToken(manager)}`
+  const list = (query: Record<string, string>) =>
+    request(app).get('/api/deals').query(query).set('Authorization', authorization)
+
+  const titleSearch = await list({ search: 'aNnUaL' })
+  const companySearch = await list({ search: 'cMe nOr' })
+  const companyFilter = await list({ companyId: acme._id.toString() })
+  const stageFilter = await list({ stage: 'PROPOSAL' })
+  const ownerFilter = await list({ ownerSalesRepId: ownerB._id.toString() })
+  const combined = await list({
+    search: 'rEnEwAl',
+    companyId: acme._id.toString(),
+    stage: 'PROPOSAL',
+    ownerSalesRepId: ownerB._id.toString(),
+  })
+
+  assert.deepEqual(titleSearch.body.deals.map((deal: { id: string }) => deal.id), [
+    annualDeal._id.toString(),
+  ])
+  assert.deepEqual(
+    companySearch.body.deals.map((deal: { id: string }) => deal.id).sort(),
+    [annualDeal, wonDeal, acmeProposal].map((deal) => deal._id.toString()).sort(),
+  )
+  assert.equal(companyFilter.body.pagination.total, 3)
+  assert.equal(stageFilter.body.pagination.total, 3)
+  assert.deepEqual(
+    ownerFilter.body.deals.map((deal: { id: string }) => deal.id).sort(),
+    [wonDeal, globexDeal, acmeProposal].map((deal) => deal._id.toString()).sort(),
+  )
+  assert.equal(combined.body.pagination.total, 1)
+  assert.equal(combined.body.deals[0].id, acmeProposal._id.toString())
+})
+
+test('Deal discovery sorts Decimal128, dates, and updates with stable pagination', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-discovery-sorting@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-discovery-sorting-owner@example.com')
+  const company = await createTestCompany(owner._id.toString(), 'Sorting Company')
+  const firstId = '000000000000000000000010'
+  const secondId = '000000000000000000000020'
+  const thirdId = '000000000000000000000030'
+  const firstDate = new Date('2030-01-01T00:00:00.000Z')
+  const secondDate = new Date('2030-02-01T00:00:00.000Z')
+  const firstUpdatedAt = new Date('2030-03-01T00:00:00.000Z')
+  const secondUpdatedAt = new Date('2030-04-01T00:00:00.000Z')
+  const first = await createDiscoveryDeal(owner._id.toString(), company._id.toString(), {
+    id: firstId,
+    value: '10.00',
+    expectedCloseDate: firstDate,
+  })
+  const second = await createDiscoveryDeal(owner._id.toString(), company._id.toString(), {
+    id: secondId,
+    value: '20.00',
+    expectedCloseDate: secondDate,
+  })
+  const third = await createDiscoveryDeal(owner._id.toString(), company._id.toString(), {
+    id: thirdId,
+    value: '20.00',
+    expectedCloseDate: secondDate,
+  })
+  await Deal.updateOne(
+    { _id: first._id },
+    { $set: { updatedAt: firstUpdatedAt } },
+    { timestamps: false },
+  )
+  await Deal.updateMany(
+    { _id: { $in: [second._id, third._id] } },
+    { $set: { updatedAt: secondUpdatedAt } },
+    { timestamps: false },
+  )
+  const authorization = `Bearer ${bearerToken(manager)}`
+  const getIds = async (sortBy: string, sortOrder: string) => {
+    const response = await request(app)
+      .get('/api/deals')
+      .query({ sortBy, sortOrder })
+      .set('Authorization', authorization)
+    assert.equal(response.status, 200)
+    return response.body.deals.map((deal: { id: string }) => deal.id)
+  }
+  const ascendingIds = [firstId, secondId, thirdId]
+  const descendingIds = [secondId, thirdId, firstId]
+
+  assert.deepEqual(await getIds('value', 'asc'), ascendingIds)
+  assert.deepEqual(await getIds('value', 'desc'), descendingIds)
+  assert.deepEqual(await getIds('expectedCloseDate', 'asc'), ascendingIds)
+  assert.deepEqual(await getIds('expectedCloseDate', 'desc'), descendingIds)
+  assert.deepEqual(await getIds('updatedAt', 'asc'), ascendingIds)
+  assert.deepEqual(await getIds('updatedAt', 'desc'), descendingIds)
+
+  const firstPage = await request(app)
+    .get('/api/deals')
+    .query({ sortBy: 'value', sortOrder: 'asc', page: '1', pageSize: '2' })
+    .set('Authorization', authorization)
+  const secondPage = await request(app)
+    .get('/api/deals')
+    .query({ sortBy: 'value', sortOrder: 'asc', page: '2', pageSize: '2' })
+    .set('Authorization', authorization)
+  const emptyPage = await request(app)
+    .get('/api/deals')
+    .query({ page: '3', pageSize: '2' })
+    .set('Authorization', authorization)
+  const defaultList = await request(app)
+    .get('/api/deals')
+    .set('Authorization', authorization)
+
+  assert.deepEqual(
+    firstPage.body.deals.map((deal: { id: string }) => deal.id),
+    [firstId, secondId],
+  )
+  assert.deepEqual(
+    secondPage.body.deals.map((deal: { id: string }) => deal.id),
+    [thirdId],
+  )
+  assert.equal(firstPage.body.pagination.total, 3)
+  assert.equal(firstPage.body.pagination.totalPages, 2)
+  assert.equal(secondPage.body.pagination.page, 2)
+  assert.equal(emptyPage.body.deals.length, 0)
+  assert.equal(emptyPage.body.pagination.total, 3)
+  assert.deepEqual(
+    defaultList.body.deals.map((deal: { id: string }) => deal.id),
+    descendingIds,
+  )
+  assert.deepEqual(defaultList.body.pagination, {
+    page: 1,
+    pageSize: 25,
+    total: 3,
+    totalPages: 1,
+  })
+  assert.deepEqual(
+    Object.keys(firstPage.body.deals[0]).sort(),
+    [
+      'companyId',
+      'companyName',
+      'createdAt',
+      'expectedCloseDate',
+      'id',
+      'ownerSalesRepId',
+      'stage',
+      'stageBeforeClosure',
+      'title',
+      'updatedAt',
+      'value',
+    ],
+  )
+  assert.deepEqual(firstPage.body.deals[0].value, '10.00')
+  assert.equal(firstPage.body.deals[0].companyName, 'Sorting Company')
+  assert.equal(firstPage.body.deals[0].industry, undefined)
+})
+
+test('Deal discovery rejects malformed query values', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-discovery-invalid@example.com')
+  const authorization = `Bearer ${bearerToken(manager)}`
+  const invalidQueries = [
+    { companyId: 'not-an-object-id' },
+    { ownerSalesRepId: 'not-an-object-id' },
+    { stage: 'CLOSED' },
+    { sortBy: 'title' },
+    { sortOrder: 'sideways' },
+    { page: '0' },
+    { page: '-1' },
+    { page: '1.5' },
+    { page: 'not-a-number' },
+    { pageSize: '0' },
+    { pageSize: '101' },
+    { pageSize: '1.2' },
+    { search: '   ' },
+    { unexpected: 'value' },
+  ]
+
+  for (const query of invalidQueries) {
+    const response = await request(app)
+      .get('/api/deals')
+      .query(query)
+      .set('Authorization', authorization)
+    assert.equal(response.status, 400, JSON.stringify(query))
+  }
+
+  const maximumPageSize = await request(app)
+    .get('/api/deals')
+    .query({ pageSize: '100' })
+    .set('Authorization', authorization)
+  assert.equal(maximumPageSize.status, 200)
+  assert.equal(maximumPageSize.body.pagination.page, 1)
+  assert.equal(maximumPageSize.body.pagination.pageSize, 100)
+  assert.equal(maximumPageSize.body.pagination.total, 0)
+  assert.equal(maximumPageSize.body.pagination.totalPages, 0)
 })
 
 test('Only Deal owners and Managers can delete Deals', async () => {
@@ -974,7 +1276,7 @@ test('Deal API responses expose only safe scalar Deal fields', async () => {
   assert.equal(updated.status, 200)
   assertSafeDealResponse(detail.body.deal)
   assert.equal(list.body.deals.length, 1)
-  assertSafeDealResponse(list.body.deals[0])
+  assertSafeDealResponse(list.body.deals[0], true)
   assertSafeDealResponse(updated.body.deal)
 })
 

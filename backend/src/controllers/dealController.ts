@@ -17,6 +17,7 @@ import {
 import {
   addDealNoteSchema,
   createDealSchema,
+  listDealsQuerySchema,
   reopenDealSchema,
   transitionDealStageSchema,
   updateDealSchema,
@@ -60,8 +61,17 @@ export async function createDealRecord(request: Request, response: Response): Pr
 }
 
 export async function listDealRecords(request: Request, response: Response): Promise<void> {
-  const deals = await listDeals(getAuth(request))
-  response.json({ deals })
+  const parsed = listDealsQuerySchema.safeParse(request.query)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: 'Invalid Deal list query.',
+      details: validationDetails(parsed.error.issues),
+    })
+    return
+  }
+
+  const result = await listDeals(parsed.data, getAuth(request))
+  response.json(result)
 }
 
 export async function getDealRecord(request: Request, response: Response): Promise<void> {

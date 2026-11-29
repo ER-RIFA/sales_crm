@@ -83,6 +83,17 @@ ascending `createdAt` with `_id` as the tie-breaker. Both responses explicitly
 serialize an allowlist of activity fields, and expose actor information only
 as `{ id, name }`.
 
+`GET /api/deals` is the server-side Deal discovery list. It supports
+case-insensitive substring search across Deal titles and Company names, filters
+for Company, stage, and owner, sorting by value, expected close date, or last
+update, and page-based pagination. Defaults are page 1, 25 results per page,
+and `updatedAt` descending; page size is capped at 100. A matching total is
+computed after visibility and all search/filter conditions but before
+pagination. Managers see all Deals; Sales Reps see Deals they own or
+collaborate on, including VIEW collaborators. Company collaborator access
+does not grant Deal access. Results include safe Deal fields and the related
+Company name only, with `_id` as a deterministic sort tie-breaker.
+
 Company and Deal access checks are independent: Company collaboration does not
 grant access to its Deals, and Deal collaboration does not grant access to the
 associated Company. Non-Managers cannot access archived Companies, including
