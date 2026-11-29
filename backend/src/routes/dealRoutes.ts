@@ -1,10 +1,12 @@
 import { Router } from 'express'
 import {
   addDealCollaboratorRecord,
+  addDealNoteRecord,
   createDealRecord,
   deleteDealRecord,
   getDealRecord,
   listDealCollaboratorRecords,
+  listDealActivityRecords,
   listDealRecords,
   removeDealCollaboratorRecord,
   reopenDealRecord,
@@ -19,6 +21,8 @@ export const dealRoutes = Router()
 dealRoutes.post('/', authenticate, createDealRecord)
 dealRoutes.get('/', authenticate, listDealRecords)
 dealRoutes.get('/:dealId/collaborators', authenticate, listDealCollaboratorRecords)
+dealRoutes.post('/:dealId/notes', authenticate, addDealNoteRecord)
+dealRoutes.get('/:dealId/activity', authenticate, listDealActivityRecords)
 dealRoutes.post('/:dealId/collaborators', authenticate, addDealCollaboratorRecord)
 dealRoutes.delete(
   '/:dealId/collaborators/:salesRepId',

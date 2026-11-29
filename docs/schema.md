@@ -66,6 +66,11 @@ Deal lists and Company relationship lookups. Sales Reps can read and update
 only their own Deals. Managers can access every Deal. Reps become owners when
 they create Deals; Managers must assign a valid Sales Rep and are the only
 users who can transfer ownership. Only the owner or a Manager can delete.
+Manager ownership reassignment updates the owner, removes the incoming owner's
+collaborator membership, and records an `OWNER_REASSIGNED` activity in one
+transaction. The former owner is not automatically added as a collaborator.
+Reassigning to the current owner remains valid and does not create a
+reassignment activity. Closed Deals remain eligible for ownership reassignment.
 
 Deal requests are validated with strict Zod schemas. Monetary values must be
 decimal strings that MongoDB Decimal128 can represent; conversion to JavaScript
@@ -90,6 +95,16 @@ non-closed stage stored in `stageBeforeClosure`; the client cannot choose the
 destination. The field is cleared after reopening, and the Deal update and
 `DEAL_REOPENED` activity are committed in the same transaction. Missing,
 invalid, or closed stored stages are rejected rather than guessed.
+
+Deal notes are added through `POST /api/deals/:dealId/notes`. The request body
+contains only a nonempty, trimmed `note`; Managers, Deal owners, and EDIT
+collaborators may add one. Each request appends one `NOTE_ADDED` DealActivity
+with the authenticated actor and Deal ID, and unrelated activity metadata is
+null. VIEW collaborators and unrelated users cannot add notes. Activity history
+is available through `GET /api/deals/:dealId/activity` to all users with Deal
+read access, including VIEW collaborators. It is returned in ascending
+`createdAt`, then `_id` order. Both endpoints serialize activity fields from an
+explicit allowlist, and actor data contains only `id` and `name`.
 
 ### Collaborator collections
 
@@ -133,6 +148,8 @@ This is a Mongoose-level protection boundary, not database-level immutability:
 direct MongoDB driver or raw collection operations, other clients, and
 administrative database access can bypass these hooks. Future activity services
 must use model creation and must not expose raw collection mutation.
+The notes endpoint performs a single activity insertion without a transaction;
+it does not expose activity update or delete operations.
 
 ## Planned models — not implemented
 

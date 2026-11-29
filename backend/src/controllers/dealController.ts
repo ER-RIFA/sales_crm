@@ -2,10 +2,12 @@ import type { Request, Response } from 'express'
 import { HttpError } from '../errors/HttpError.ts'
 import {
   addDealCollaborator,
+  addDealNote,
   createDeal,
   deleteDeal,
   getDeal,
   listDealCollaborators,
+  listDealActivity,
   listDeals,
   removeDealCollaborator,
   reopenDeal,
@@ -13,6 +15,7 @@ import {
   updateDeal,
 } from '../services/dealService.ts'
 import {
+  addDealNoteSchema,
   createDealSchema,
   reopenDealSchema,
   transitionDealStageSchema,
@@ -64,6 +67,28 @@ export async function listDealRecords(request: Request, response: Response): Pro
 export async function getDealRecord(request: Request, response: Response): Promise<void> {
   const deal = await getDeal(getDealId(request), getAuth(request))
   response.json({ deal })
+}
+
+export async function addDealNoteRecord(request: Request, response: Response): Promise<void> {
+  const parsed = addDealNoteSchema.safeParse(request.body)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: 'Invalid Deal note.',
+      details: validationDetails(parsed.error.issues),
+    })
+    return
+  }
+
+  const activity = await addDealNote(getDealId(request), parsed.data, getAuth(request))
+  response.status(201).json({ activity })
+}
+
+export async function listDealActivityRecords(
+  request: Request,
+  response: Response,
+): Promise<void> {
+  const activities = await listDealActivity(getDealId(request), getAuth(request))
+  response.json({ activities })
 }
 
 export async function updateDealRecord(request: Request, response: Response): Promise<void> {

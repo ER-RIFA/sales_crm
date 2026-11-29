@@ -1,11 +1,12 @@
 import mongoose, { Types, type ClientSession } from 'mongoose'
 import { Company } from '../models/Company.ts'
 import { Deal, type DealDocument } from '../models/Deal.ts'
-import { DealActivity } from '../models/DealActivity.ts'
+import { DealActivity, type DealActivityDocument } from '../models/DealActivity.ts'
 import { DealCollaborator } from '../models/DealCollaborator.ts'
 import { User, type UserRole } from '../models/User.ts'
 import { HttpError } from '../errors/HttpError.ts'
 import type { SafeCollaborator } from '../types/collaboration.ts'
+import type { DealActivityType } from '../types/dealActivity.ts'
 import {
   DEAL_STAGES,
   type DealStage,
@@ -14,6 +15,7 @@ import {
 } from '../types/dealLifecycle.ts'
 import type { AddCollaboratorInput } from '../validators/collaboratorValidators.ts'
 import type {
+  AddDealNoteInput,
   CreateDealInput,
   TransitionDealStageInput,
   UpdateDealInput,
@@ -35,6 +37,39 @@ export interface SafeDeal {
   stageBeforeClosure: DealStage | null
   createdAt: Date
   updatedAt: Date
+}
+
+export interface SafeDealActivity {
+  id: string
+  dealId: string
+  actor: { id: string; name: string | null }
+  type: DealActivityType
+  fromStage: DealStage | null
+  toStage: DealStage | null
+  reason: string | null
+  note: string | null
+  previousOwnerId: string | null
+  newOwnerId: string | null
+  createdAt: Date
+}
+
+function toSafeDealActivity(
+  activity: DealActivityDocument,
+  actorName: string | null,
+): SafeDealActivity {
+  return {
+    id: activity._id.toString(),
+    dealId: activity.deal.toString(),
+    actor: { id: activity.actor.toString(), name: actorName },
+    type: activity.type,
+    fromStage: activity.fromStage,
+    toStage: activity.toStage,
+    reason: activity.reason,
+    note: activity.note,
+    previousOwnerId: activity.previousOwner?.toString() ?? null,
+    newOwnerId: activity.newOwner?.toString() ?? null,
+    createdAt: activity.createdAt,
+  }
 }
 
 function effectiveStage(stage: unknown): DealStage {
@@ -195,6 +230,48 @@ export async function getDeal(dealId: string, auth: DealAuth): Promise<SafeDeal>
   return toSafeDeal(await findAccessibleDeal(dealId, auth))
 }
 
+export async function addDealNote(
+  dealId: string,
+  input: AddDealNoteInput,
+  auth: DealAuth,
+): Promise<SafeDealActivity> {
+  const deal = await findAccessibleDeal(dealId, auth, 'EDIT')
+  const actor = await User.findById(auth.userId).select('name')
+  if (!actor) {
+    throw new HttpError('Authentication required.', 401)
+  }
+
+  const [activity] = await DealActivity.create([
+    {
+      deal: deal._id,
+      actor: auth.userId,
+      type: 'NOTE_ADDED',
+      fromStage: null,
+      toStage: null,
+      reason: null,
+      note: input.note,
+      previousOwner: null,
+      newOwner: null,
+    },
+  ])
+  return toSafeDealActivity(activity, actor.name)
+}
+
+export async function listDealActivity(
+  dealId: string,
+  auth: DealAuth,
+): Promise<SafeDealActivity[]> {
+  const deal = await findAccessibleDeal(dealId, auth)
+  const activities = await DealActivity.find({ deal: deal._id }).sort({ createdAt: 1, _id: 1 })
+  const actorIds = [...new Set(activities.map((activity) => activity.actor.toString()))]
+  const actors = await User.find({ _id: { $in: actorIds } }).select('name')
+  const actorNames = new Map(actors.map((actor) => [actor._id.toString(), actor.name]))
+
+  return activities.map((activity) =>
+    toSafeDealActivity(activity, actorNames.get(activity.actor.toString()) ?? null),
+  )
+}
+
 export async function createDeal(
   input: CreateDealInput,
   auth: DealAuth,
@@ -276,10 +353,12 @@ export async function updateDeal(
         if (!currentDeal) {
           throw new HttpError('Deal not found.', 404)
         }
+        const previousOwner = currentDeal.ownerSalesRep
         const company = input.companyId
           ? await findAvailableCompany(input.companyId, auth, session)
           : undefined
         const newOwner = await findSalesRep(newOwnerSalesRepId, session)
+        const ownerChanged = previousOwner.toString() !== newOwner.toString()
         const { companyId, ownerSalesRepId, value, ...dealFields } = input
         Object.assign(currentDeal, dealFields)
         if (value !== undefined) {
@@ -294,6 +373,24 @@ export async function updateDeal(
           deal: currentDeal._id,
           salesRep: newOwner,
         }).session(session)
+        if (ownerChanged) {
+          await DealActivity.create(
+            [
+              {
+                deal: currentDeal._id,
+                actor: auth.userId,
+                type: 'OWNER_REASSIGNED',
+                fromStage: null,
+                toStage: null,
+                reason: null,
+                note: null,
+                previousOwner,
+                newOwner,
+              },
+            ],
+            { session },
+          )
+        }
         updatedDeal = currentDeal
       })
     } finally {

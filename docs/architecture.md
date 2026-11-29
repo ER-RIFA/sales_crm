@@ -69,7 +69,19 @@ manage membership; Managers have full access, VIEW collaborators can read, and
 EDIT collaborators can read and update ordinary business fields. Only Managers
 can transfer ownership, and only Deal owners or Managers can delete Deals.
 Transferring ownership removes the new owner’s existing collaborator record in
-the same transaction; former owners receive no implicit collaboration access.
+the same transaction and records an `OWNER_REASSIGNED` activity with the
+authenticated Manager and previous/new owners. Former owners receive no
+implicit collaboration access.
+
+`POST /api/deals/:dealId/notes` appends one `NOTE_ADDED` activity for Managers,
+Deal owners, and EDIT collaborators; VIEW collaborators receive 403, while
+unrelated users retain the inaccessible-Deal 404 response. Its strict request
+body accepts a nonempty trimmed note. The single insert does not require a
+transaction. `GET /api/deals/:dealId/activity` uses the existing Deal read
+permissions, including VIEW collaborators, and returns activities ordered by
+ascending `createdAt` with `_id` as the tie-breaker. Both responses explicitly
+serialize an allowlist of activity fields, and expose actor information only
+as `{ id, name }`.
 
 Company and Deal access checks are independent: Company collaboration does not
 grant access to its Deals, and Deal collaboration does not grant access to the

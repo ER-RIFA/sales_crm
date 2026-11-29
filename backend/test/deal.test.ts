@@ -163,12 +163,14 @@ test('all Deal endpoints require authentication', async () => {
     request(app).patch('/api/deals/not-a-deal-id').send({}),
     request(app).patch('/api/deals/not-a-deal-id/stage').send({ stage: 'QUALIFIED' }),
     request(app).post('/api/deals/not-a-deal-id/reopen').send({}),
+    request(app).post('/api/deals/not-a-deal-id/notes').send({ note: 'note' }),
+    request(app).get('/api/deals/not-a-deal-id/activity'),
     request(app).delete('/api/deals/not-a-deal-id'),
   ])
 
   assert.deepEqual(
     unauthenticatedRequests.map((response) => response.status),
-    [401, 401, 401, 401, 401, 401, 401],
+    [401, 401, 401, 401, 401, 401, 401, 401, 401],
   )
 })
 
@@ -678,16 +680,213 @@ test('Managers can reassign Deals only to valid Sales Representatives', async ()
     .patch(`/api/deals/${dealId}`)
     .set('Authorization', managerAuthorization)
     .send({ ownerSalesRepId: manager._id.toString() })
+
+  assert.equal(malformedOwner.status, 400)
+  assert.equal(nonexistentOwner.status, 400)
+  assert.equal(managerAsOwner.status, 400)
+  assert.equal(
+    await DealActivity.countDocuments({
+      deal: dealId,
+      type: 'OWNER_REASSIGNED',
+    }),
+    0,
+  )
+  await DealCollaborator.create({
+    deal: dealId,
+    salesRep: newOwner._id,
+    permission: 'EDIT',
+  })
   const reassigned = await request(app)
     .patch(`/api/deals/${dealId}`)
     .set('Authorization', managerAuthorization)
     .send({ ownerSalesRepId: newOwner._id.toString() })
 
-  assert.equal(malformedOwner.status, 400)
-  assert.equal(nonexistentOwner.status, 400)
-  assert.equal(managerAsOwner.status, 400)
   assert.equal(reassigned.status, 200)
   assert.equal(reassigned.body.deal.ownerSalesRepId, newOwner._id.toString())
+  assert.equal(
+    await DealCollaborator.countDocuments({ deal: dealId, salesRep: newOwner._id }),
+    0,
+  )
+  assert.equal(
+    await DealCollaborator.countDocuments({ deal: dealId, salesRep: owner._id }),
+    0,
+  )
+
+  const activities = await DealActivity.find({ deal: dealId, type: 'OWNER_REASSIGNED' })
+  assert.equal(activities.length, 1)
+  assert.equal(activities[0].deal.toString(), dealId)
+  assert.equal(activities[0].actor.toString(), manager._id.toString())
+  assert.equal(activities[0].previousOwner.toString(), owner._id.toString())
+  assert.equal(activities[0].newOwner.toString(), newOwner._id.toString())
+  assert.equal(activities[0].fromStage, null)
+  assert.equal(activities[0].toStage, null)
+  assert.equal(activities[0].reason, null)
+  assert.equal(activities[0].note, null)
+
+  const sameOwner = await request(app)
+    .patch(`/api/deals/${dealId}`)
+    .set('Authorization', managerAuthorization)
+    .send({ ownerSalesRepId: newOwner._id.toString() })
+  assert.equal(sameOwner.status, 200)
+  assert.equal(await DealActivity.countDocuments({ deal: dealId, type: 'OWNER_REASSIGNED' }), 1)
+})
+
+test('Deal reassignment rolls back when OWNER_REASSIGNED activity persistence fails', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-owner-activity-failure-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-owner-activity-failure-owner@example.com')
+  const newOwner = await createTestUser('SALES_REP', 'deal-owner-activity-failure-new@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  await DealCollaborator.create({
+    deal: deal._id,
+    salesRep: newOwner._id,
+    permission: 'EDIT',
+  })
+
+  let response: Awaited<ReturnType<typeof request>>
+  await setCollectionValidator(DealActivity.collection.name, {
+    type: { $in: ['REJECTED_BY_TEST_VALIDATOR'] },
+  })
+  try {
+    response = await request(app)
+      .patch(`/api/deals/${deal._id}`)
+      .set('Authorization', `Bearer ${bearerToken(manager)}`)
+      .send({ ownerSalesRepId: newOwner._id.toString() })
+  } finally {
+    await setCollectionValidator(DealActivity.collection.name, {})
+  }
+
+  assert.equal(response.status, 500)
+  const storedDeal = await Deal.findById(deal._id)
+  assert.ok(storedDeal)
+  assert.equal(storedDeal.ownerSalesRep.toString(), owner._id.toString())
+  assert.equal(
+    await DealCollaborator.countDocuments({ deal: deal._id, salesRep: newOwner._id }),
+    1,
+  )
+  assert.equal(
+    await DealCollaborator.countDocuments({ deal: deal._id, salesRep: owner._id }),
+    0,
+  )
+  assert.equal(
+    await DealActivity.countDocuments({ deal: deal._id, type: 'OWNER_REASSIGNED' }),
+    0,
+  )
+})
+
+test('Deal reassignment rolls back when incoming collaborator cleanup fails', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-owner-cleanup-failure-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-owner-cleanup-failure-owner@example.com')
+  const newOwner = await createTestUser('SALES_REP', 'deal-owner-cleanup-failure-new@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  await DealCollaborator.create({
+    deal: deal._id,
+    salesRep: newOwner._id,
+    permission: 'EDIT',
+  })
+
+  const collaboratorModel = DealCollaborator as unknown as {
+    deleteOne: (filter: unknown) => { session: (session: unknown) => never }
+  }
+  const originalDeleteOne = collaboratorModel.deleteOne
+  collaboratorModel.deleteOne = () => ({
+    session: () => {
+      throw new Error('test-only collaborator cleanup failure')
+    },
+  })
+
+  let response: Awaited<ReturnType<typeof request>>
+  try {
+    response = await request(app)
+      .patch(`/api/deals/${deal._id}`)
+      .set('Authorization', `Bearer ${bearerToken(manager)}`)
+      .send({ ownerSalesRepId: newOwner._id.toString() })
+  } finally {
+    collaboratorModel.deleteOne = originalDeleteOne
+  }
+
+  assert.equal(response.status, 500)
+  const storedDeal = await Deal.findById(deal._id)
+  assert.ok(storedDeal)
+  assert.equal(storedDeal.ownerSalesRep.toString(), owner._id.toString())
+  assert.equal(
+    await DealCollaborator.countDocuments({ deal: deal._id, salesRep: newOwner._id }),
+    1,
+  )
+  assert.equal(await DealActivity.countDocuments({ deal: deal._id }), 0)
+  assert.equal(
+    await DealActivity.countDocuments({ deal: deal._id, type: 'OWNER_REASSIGNED' }),
+    0,
+  )
+})
+
+test('Managers can reassign closed Deals without changing their lifecycle state', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-closed-owner-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-closed-owner-current@example.com')
+  const newOwner = await createTestUser('SALES_REP', 'deal-closed-owner-new@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEGOTIATION')
+  const authorization = `Bearer ${bearerToken(manager)}`
+
+  const closed = await request(app)
+    .patch(`/api/deals/${deal._id}/stage`)
+    .set('Authorization', authorization)
+    .send({ stage: 'WON' })
+  assert.equal(closed.status, 200)
+
+  const reassigned = await request(app)
+    .patch(`/api/deals/${deal._id}`)
+    .set('Authorization', authorization)
+    .send({ ownerSalesRepId: newOwner._id.toString() })
+
+  assert.equal(reassigned.status, 200)
+  assert.equal(reassigned.body.deal.ownerSalesRepId, newOwner._id.toString())
+  assert.equal(reassigned.body.deal.stage, 'WON')
+  assert.equal(reassigned.body.deal.stageBeforeClosure, 'NEGOTIATION')
+  const activity = await DealActivity.findOne({ deal: deal._id, type: 'OWNER_REASSIGNED' })
+  assert.ok(activity)
+  assert.equal(activity.previousOwner.toString(), owner._id.toString())
+  assert.equal(activity.newOwner.toString(), newOwner._id.toString())
+})
+
+test('Concurrent same-target Deal reassignment creates no duplicate activity', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-owner-concurrency-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-owner-concurrency-current@example.com')
+  const newOwner = await createTestUser('SALES_REP', 'deal-owner-concurrency-new@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  const authorization = `Bearer ${bearerToken(manager)}`
+
+  const responses = await Promise.all([
+    request(app)
+      .patch(`/api/deals/${deal._id}`)
+      .set('Authorization', authorization)
+      .send({ ownerSalesRepId: newOwner._id.toString() }),
+    request(app)
+      .patch(`/api/deals/${deal._id}`)
+      .set('Authorization', authorization)
+      .send({ ownerSalesRepId: newOwner._id.toString() }),
+  ])
+  assert.ok(responses.every((response) => response.status === 200))
+
+  const storedDeal = await Deal.findById(deal._id)
+  assert.ok(storedDeal)
+  assert.equal(storedDeal.ownerSalesRep.toString(), newOwner._id.toString())
+  assert.equal(
+    await DealCollaborator.countDocuments({ deal: deal._id, salesRep: newOwner._id }),
+    0,
+  )
+  assert.equal(
+    await DealCollaborator.countDocuments({ deal: deal._id, salesRep: owner._id }),
+    0,
+  )
+
+  const activities = await DealActivity.find({ deal: deal._id, type: 'OWNER_REASSIGNED' })
+  assert.equal(activities.length, 1)
+  assert.equal(activities[0].actor.toString(), manager._id.toString())
+  assert.equal(activities[0].previousOwner.toString(), owner._id.toString())
+  assert.equal(activities[0].newOwner.toString(), newOwner._id.toString())
 })
 
 test('PATCH rejects unexpected fields and Sales Rep ownership changes', async () => {
@@ -1416,6 +1615,238 @@ test('Concurrent Deal stage transitions cannot overwrite a newer stage', async (
   assert.equal(
     activities[0].reason,
     storedDeal.stage === 'PROPOSAL' ? 'Reassessing the opportunity' : null,
+  )
+})
+
+test('Managers, Deal owners, and EDIT collaborators can add Deal notes', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-note-access-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-note-access-owner@example.com')
+  const editor = await createTestUser('SALES_REP', 'deal-note-access-editor@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  await DealCollaborator.create({
+    deal: deal._id,
+    salesRep: editor._id,
+    permission: 'EDIT',
+  })
+
+  const cases = [
+    { user: manager, note: 'Manager note' },
+    { user: owner, note: 'Owner note' },
+    { user: editor, note: 'Editor note' },
+  ]
+  for (const { user, note } of cases) {
+    const response = await request(app)
+      .post(`/api/deals/${deal._id}/notes`)
+      .set('Authorization', `Bearer ${bearerToken(user)}`)
+      .send({ note })
+
+    assert.equal(response.status, 201)
+    assert.equal(response.body.activity.dealId, deal._id.toString())
+    assert.equal(response.body.activity.actor.id, user._id.toString())
+    assert.equal(response.body.activity.type, 'NOTE_ADDED')
+    assert.equal(response.body.activity.note, note)
+    assert.deepEqual(response.body.activity.actor, {
+      id: user._id.toString(),
+      name: user.name,
+    })
+
+    const stored = await DealActivity.findById(response.body.activity.id)
+    assert.ok(stored)
+    assert.equal(stored.deal.toString(), deal._id.toString())
+    assert.equal(stored.actor.toString(), user._id.toString())
+    assert.equal(stored.type, 'NOTE_ADDED')
+    assert.equal(stored.fromStage, null)
+    assert.equal(stored.toStage, null)
+    assert.equal(stored.reason, null)
+    assert.equal(stored.previousOwner, null)
+    assert.equal(stored.newOwner, null)
+  }
+  assert.equal(await DealActivity.countDocuments({ deal: deal._id, type: 'NOTE_ADDED' }), 3)
+})
+
+test('VIEW collaborators and unrelated users cannot add Deal notes', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-note-denial-owner@example.com')
+  const viewer = await createTestUser('SALES_REP', 'deal-note-denial-viewer@example.com')
+  const unrelated = await createTestUser('SALES_REP', 'deal-note-denial-unrelated@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  await DealCollaborator.create({
+    deal: deal._id,
+    salesRep: viewer._id,
+    permission: 'VIEW',
+  })
+
+  const viewerResponse = await request(app)
+    .post(`/api/deals/${deal._id}/notes`)
+    .set('Authorization', `Bearer ${bearerToken(viewer)}`)
+    .send({ note: 'Not allowed' })
+  const unrelatedResponse = await request(app)
+    .post(`/api/deals/${deal._id}/notes`)
+    .set('Authorization', `Bearer ${bearerToken(unrelated)}`)
+    .send({ note: 'Not allowed' })
+
+  assert.equal(viewerResponse.status, 403)
+  assert.equal(unrelatedResponse.status, 404)
+  assert.equal(await DealActivity.countDocuments({ deal: deal._id }), 0)
+})
+
+test('Deal note API trims notes and rejects empty, non-string, and unexpected input', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-note-validation@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  const authorization = `Bearer ${bearerToken(owner)}`
+
+  const invalidBodies = [
+    { note: '' },
+    { note: '   ' },
+    { note: 123 },
+    { note: 'Valid note', extra: 'unexpected' },
+  ]
+  for (const body of invalidBodies) {
+    const response = await request(app)
+      .post(`/api/deals/${deal._id}/notes`)
+      .set('Authorization', authorization)
+      .send(body)
+    assert.equal(response.status, 400)
+  }
+
+  const valid = await request(app)
+    .post(`/api/deals/${deal._id}/notes`)
+    .set('Authorization', authorization)
+    .send({ note: '  Trimmed note  ' })
+  assert.equal(valid.status, 201)
+  assert.equal(valid.body.activity.note, 'Trimmed note')
+  assert.equal(await DealActivity.countDocuments({ deal: deal._id, type: 'NOTE_ADDED' }), 1)
+})
+
+test('Deal activity history preserves read access and serializes only safe actor fields', async () => {
+  const manager = await createTestUser('MANAGER', 'deal-history-access-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'deal-history-access-owner@example.com')
+  const editor = await createTestUser('SALES_REP', 'deal-history-access-editor@example.com')
+  const viewer = await createTestUser('SALES_REP', 'deal-history-access-viewer@example.com')
+  const unrelated = await createTestUser('SALES_REP', 'deal-history-access-unrelated@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  await DealCollaborator.create([
+    { deal: deal._id, salesRep: editor._id, permission: 'EDIT' },
+    { deal: deal._id, salesRep: viewer._id, permission: 'VIEW' },
+  ])
+  await DealActivity.create({
+    deal: deal._id,
+    actor: manager._id,
+    type: 'NOTE_ADDED',
+    note: 'History note',
+  })
+
+  for (const user of [manager, owner, editor, viewer]) {
+    const response = await request(app)
+      .get(`/api/deals/${deal._id}/activity`)
+      .set('Authorization', `Bearer ${bearerToken(user)}`)
+
+    assert.equal(response.status, 200)
+    assert.equal(response.body.activities.length, 1)
+    const [activity] = response.body.activities
+    assert.deepEqual(Object.keys(activity).sort(), [
+      'actor',
+      'createdAt',
+      'dealId',
+      'fromStage',
+      'id',
+      'newOwnerId',
+      'note',
+      'previousOwnerId',
+      'reason',
+      'toStage',
+      'type',
+    ])
+    assert.deepEqual(Object.keys(activity.actor).sort(), ['id', 'name'])
+    assert.deepEqual(activity.actor, { id: manager._id.toString(), name: manager.name })
+    assert.equal(activity.dealId, deal._id.toString())
+    assert.equal(activity.note, 'History note')
+    assert.equal(JSON.stringify(activity).includes('passwordHash'), false)
+    assert.equal(JSON.stringify(activity).includes('email'), false)
+    assert.equal(JSON.stringify(activity).includes('role'), false)
+  }
+
+  const denied = await request(app)
+    .get(`/api/deals/${deal._id}/activity`)
+    .set('Authorization', `Bearer ${bearerToken(unrelated)}`)
+  assert.equal(denied.status, 404)
+})
+
+test('Deal activity history uses chronological order and _id tie-breaking', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-history-ordering@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  const timestamp = new Date('2030-10-25T00:00:00.000Z')
+  const ids = [
+    new mongoose.default.Types.ObjectId('00000000000000000000000c'),
+    new mongoose.default.Types.ObjectId('00000000000000000000000a'),
+    new mongoose.default.Types.ObjectId('00000000000000000000000b'),
+  ]
+  await DealActivity.insertMany(
+    [
+      {
+        _id: ids[0],
+        deal: deal._id,
+        actor: owner._id,
+        type: 'NOTE_ADDED',
+        note: 'Later',
+        createdAt: new Date(timestamp.getTime() + 1000),
+      },
+      {
+        _id: ids[1],
+        deal: deal._id,
+        actor: owner._id,
+        type: 'NOTE_ADDED',
+        note: 'First by id',
+        createdAt: timestamp,
+      },
+      {
+        _id: ids[2],
+        deal: deal._id,
+        actor: owner._id,
+        type: 'NOTE_ADDED',
+        note: 'Second by id',
+        createdAt: timestamp,
+      },
+    ],
+    { timestamps: false },
+  )
+
+  const response = await request(app)
+    .get(`/api/deals/${deal._id}/activity`)
+    .set('Authorization', `Bearer ${bearerToken(owner)}`)
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(
+    response.body.activities.map((activity: { id: string }) => activity.id),
+    [ids[1].toString(), ids[2].toString(), ids[0].toString()],
+  )
+})
+
+test('Deal note insertion failure leaves no NOTE_ADDED activity', async () => {
+  const owner = await createTestUser('SALES_REP', 'deal-note-insertion-failure@example.com')
+  const company = await createTestCompany(owner._id.toString())
+  const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
+  let response: Awaited<ReturnType<typeof request>>
+  await setCollectionValidator(DealActivity.collection.name, {
+    type: { $in: ['REJECTED_BY_TEST_VALIDATOR'] },
+  })
+  try {
+    response = await request(app)
+      .post(`/api/deals/${deal._id}/notes`)
+      .set('Authorization', `Bearer ${bearerToken(owner)}`)
+      .send({ note: 'Persistence should fail' })
+  } finally {
+    await setCollectionValidator(DealActivity.collection.name, {})
+  }
+
+  assert.equal(response.status, 500)
+  assert.equal(
+    await DealActivity.countDocuments({ deal: deal._id, type: 'NOTE_ADDED' }),
+    0,
   )
 })
 

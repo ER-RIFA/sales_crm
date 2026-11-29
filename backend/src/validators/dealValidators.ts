@@ -49,6 +49,13 @@ export const transitionDealStageSchema = z
 
 export const reopenDealSchema = z.object({}).strict()
 
+export const addDealNoteSchema = z
+  .object({
+    note: z.string().trim().min(1),
+  })
+  .strict()
+
 export type CreateDealInput = z.infer<typeof createDealSchema>
 export type UpdateDealInput = z.infer<typeof updateDealSchema>
 export type TransitionDealStageInput = z.infer<typeof transitionDealStageSchema>
+export type AddDealNoteInput = z.infer<typeof addDealNoteSchema>
