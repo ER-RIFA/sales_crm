@@ -117,3 +117,6 @@ the unique User email index. Authentication endpoints are `POST /api/auth/regist
 sales representative; protected Company and Deal endpoints expect a bearer
 token from login. Company and Deal API behavior is documented in
 [`docs/architecture.md`](docs/architecture.md).
+
+Managers can retrieve safe Sales Rep options for Company ownership through
+`GET /api/users/sales-reps`; see the architecture documentation for details.

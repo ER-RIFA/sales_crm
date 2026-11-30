@@ -214,6 +214,53 @@ test('the current-user endpoint returns only the authenticated user profile', as
   assert.equal('passwordHash' in response.body.user, false)
 })
 
+test('Sales Rep ownership options require authentication', async () => {
+  const response = await request(app).get('/api/users/sales-reps')
+
+  assert.equal(response.status, 401)
+})
+
+test('Sales Reps cannot retrieve Company ownership options', async () => {
+  const salesRep = await createTestUser('SALES_REP', 'ownership-options-rep@example.com')
+  const response = await request(app)
+    .get('/api/users/sales-reps')
+    .set('Authorization', `Bearer ${bearerToken(salesRep)}`)
+
+  assert.equal(response.status, 403)
+})
+
+test('Managers receive only safe Sales Rep ownership options', async () => {
+  const manager = await createTestUser('MANAGER', 'ownership-options-manager@example.com')
+  await createTestUser('MANAGER', 'ownership-options-other-manager@example.com')
+  const firstRep = await createTestUser('SALES_REP', 'ownership-options-first@example.com')
+  const secondRep = await createTestUser('SALES_REP', 'ownership-options-second@example.com')
+
+  const response = await request(app)
+    .get('/api/users/sales-reps')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+
+  assert.equal(response.status, 200)
+  const users = response.body.users as Array<{ id: string; name: string; email: string }>
+  assert.deepEqual(
+    users.map((user) => user.id).sort(),
+    [firstRep._id.toString(), secondRep._id.toString()].sort(),
+  )
+  for (const user of users) {
+    assert.deepEqual(Object.keys(user).sort(), ['email', 'id', 'name'])
+    assert.equal('passwordHash' in user, false)
+  }
+})
+
+test('Sales Rep ownership options return an empty array when none exist', async () => {
+  const manager = await createTestUser('MANAGER', 'ownership-options-empty@example.com')
+  const response = await request(app)
+    .get('/api/users/sales-reps')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(response.body, { users: [] })
+})
+
 test('role authorization returns 403 to a sales representative', async () => {
   await request(app).post('/api/auth/register').send({
     name: 'Representative',

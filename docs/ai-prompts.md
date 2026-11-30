@@ -159,3 +159,58 @@ bound, while the weekly facet additionally limits events to the captured
 request time so the current-week bucket remains partial. This preserves the
 specified month interval and chart semantics. The requested backend test run
 has not yet been performed; test results remain pending review.
+
+## Stage 10A Manager Sales Rep lookup endpoint
+
+### Prompt (actual request)
+
+> Implement a minimal backend API to list Sales Representatives for Manager-only Company ownership assignment.
+>
+> Endpoint:
+> GET /api/users/sales-reps
+>
+> Requirements:
+>
+> 1. Require authentication.
+> 2. Require MANAGER role.
+> 3. Return only users whose role is SALES_REP.
+> 4. Return only safe fields: id, name, email.
+> 5. Never expose passwordHash or other internal fields.
+> 6. Use the existing User model, authentication middleware, authorization middleware, controller/service patterns, and error handling.
+> 7. Follow the existing API response convention:
+> { users: [{ id, name, email }] }
+> 8. Do not add pagination or filters; this is a small internal dropdown lookup.
+> 9. Return an empty array when no Sales Reps exist.
+> 10. Add focused backend tests covering:
+>
+> - Unauthenticated request returns 401.
+> - Sales Rep request returns 403.
+> - Manager receives only Sales Rep accounts.
+> - Manager accounts are excluded.
+> - Password hashes are never returned.
+> - Empty result returns { users: [] }.
+>
+> 1. Update relevant API documentation and docs/ai-prompts.md with the actual prompt used.
+> Do not modify existing Company APIs or their behavior.
+> Do not modify frontend files in this phase.
+> Do not add dependencies.
+>
+> CRITICAL SAFETY RULES:
+>
+> - NEVER read, inspect, print, modify, overwrite, rename, delete, move, or otherwise access any .env file, including backend/.env and frontend/.env.
+> - Never print environment variables or credentials.
+> - Do not run frontend builds, tests, typechecks, or commands that may load .env files.
+> - Do not perform Git operations.
+> - Do not change the database architecture or introduce Prisma/PostgreSQL.
+>
+> After implementation, report changed files, endpoint behavior, tests added, and any limitations. Do not run tests or commands.
+
+### What was implemented
+
+The authenticated, Manager-only lookup returns an allowlisted list of Sales Rep
+IDs, names, and email addresses, with focused tests for authorization, role
+filtering, field safety, and the empty result.
+
+### Verification
+
+Tests and commands were not run as requested.

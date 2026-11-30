@@ -34,6 +34,14 @@ Tokens are stateless; there is no logout endpoint or server-side token
 revocation. A client logs out by discarding its token, which becomes invalid
 after its configured expiry.
 
+## Sales Rep ownership options
+
+`GET /api/users/sales-reps` requires authentication and the `MANAGER` role. It
+returns `{ users: [{ id, name, email }] }`, containing only users whose role is
+`SALES_REP`. Manager accounts and internal fields such as password hashes are
+not returned. The endpoint has no pagination or filters and returns
+`{ users: [] }` when no Sales Reps exist.
+
 ## Company access and archival
 
 The protected Company endpoints support create, list, detail, update, archive,

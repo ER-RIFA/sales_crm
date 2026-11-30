@@ -32,6 +32,84 @@ interface RegistrationResponse {
   user: SafeUser
 }
 
+interface CompanyRecord {
+  id: string
+  name: string
+  industry: string
+  website: string
+  ownerSalesRepId: string
+  archivedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+interface CompaniesResponse {
+  companies: CompanyRecord[]
+}
+
+interface CompanyResponse {
+  company: CompanyRecord
+}
+
+type DealRecordStage = DealStage | 'WON' | 'LOST'
+
+interface SafeDeal {
+  id: string
+  title: string
+  value: string
+  expectedCloseDate: string
+  ownerSalesRepId: string
+  companyId: string
+  stage: DealRecordStage
+  stageBeforeClosure: DealRecordStage | null
+  createdAt: string
+  updatedAt: string
+}
+
+interface SafeDealListItem extends SafeDeal {
+  companyName: string | null
+}
+
+interface DealsPagination {
+  page: number
+  pageSize: number
+  total: number
+  totalPages: number
+}
+
+interface DealsResponse {
+  deals: SafeDealListItem[]
+  pagination: DealsPagination
+}
+
+interface DealResponse {
+  deal: SafeDeal
+}
+
+interface SafeDealCollaborator {
+  salesRepId: string
+  permission: 'VIEW' | 'EDIT'
+}
+
+interface DealCollaboratorsResponse {
+  collaborators: SafeDealCollaborator[]
+}
+
+interface SalesRepOption {
+  id: string
+  name: string
+  email: string
+}
+
+interface SalesRepOptionsResponse {
+  users: SalesRepOption[]
+}
+
+type CompanyCreationField = 'name' | 'industry' | 'website' | 'ownerSalesRepId'
+type CompanyCreationFieldErrors = Partial<Record<CompanyCreationField, string>>
+type CompanyEditField = 'name' | 'industry' | 'website' | 'ownerSalesRepId'
+type CompanyEditFieldErrors = Partial<Record<CompanyEditField, string>>
+
 interface DashboardResponse {
   generatedAt: string
   timezone: 'UTC'
@@ -74,25 +152,41 @@ interface ApiErrorDetail {
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST'
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   token?: string
   body?: unknown
   signal?: AbortSignal
 }
 
 class ApiError extends Error {
+  readonly status: number
+  readonly details: ApiErrorDetail[]
+
   constructor(
     message: string,
-    readonly status: number,
-    readonly details: ApiErrorDetail[] = [],
+    status: number,
+    details: ApiErrorDetail[] = [],
   ) {
     super(message)
     this.name = 'ApiError'
+    this.status = status
+    this.details = details
   }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
+}
+
+function hasExactKeys(
+  value: Record<string, unknown>,
+  expectedKeys: readonly string[],
+): boolean {
+  const keys = Object.keys(value)
+  return (
+    keys.length === expectedKeys.length &&
+    expectedKeys.every((key) => Object.prototype.hasOwnProperty.call(value, key))
+  )
 }
 
 function isUnknownArray(value: unknown): value is unknown[] {
@@ -125,6 +219,223 @@ function isRegistrationResponse(value: unknown): value is RegistrationResponse {
 
 function isCurrentUserResponse(value: unknown): value is { user: SafeUser } {
   return isRecord(value) && isSafeUser(value.user)
+}
+
+function isCompanyRecord(value: unknown): value is CompanyRecord {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, [
+      'id',
+      'name',
+      'industry',
+      'website',
+      'ownerSalesRepId',
+      'archivedAt',
+      'createdAt',
+      'updatedAt',
+    ]) &&
+    typeof value.id === 'string' &&
+    /^[\da-f]{24}$/i.test(value.id) &&
+    typeof value.name === 'string' &&
+    typeof value.industry === 'string' &&
+    typeof value.website === 'string' &&
+    typeof value.ownerSalesRepId === 'string' &&
+    /^[\da-f]{24}$/i.test(value.ownerSalesRepId) &&
+    (value.archivedAt === null ||
+      (typeof value.archivedAt === 'string' &&
+        Number.isFinite(Date.parse(value.archivedAt)))) &&
+    typeof value.createdAt === 'string' &&
+    Number.isFinite(Date.parse(value.createdAt)) &&
+    typeof value.updatedAt === 'string' &&
+    Number.isFinite(Date.parse(value.updatedAt))
+  )
+}
+
+function isCompaniesResponse(value: unknown): value is CompaniesResponse {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ['companies']) &&
+    Array.isArray(value.companies) &&
+    value.companies.every(isCompanyRecord)
+  )
+}
+
+function isCompanyResponse(value: unknown): value is CompanyResponse {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ['company']) &&
+    isCompanyRecord(value.company)
+  )
+}
+
+function isSalesRepOption(value: unknown): value is SalesRepOption {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ['id', 'name', 'email']) &&
+    typeof value.id === 'string' &&
+    /^[\da-f]{24}$/i.test(value.id) &&
+    typeof value.name === 'string' &&
+    value.name.length > 0 &&
+    typeof value.email === 'string' &&
+    value.email.length > 0
+  )
+}
+
+function isSalesRepOptionsResponse(value: unknown): value is SalesRepOptionsResponse {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ['users']) &&
+    Array.isArray(value.users) &&
+    value.users.every(isSalesRepOption)
+  )
+}
+
+function isDealRecordStage(value: unknown): value is DealRecordStage {
+  return (
+    isDealStage(value) ||
+    value === 'WON' ||
+    value === 'LOST'
+  )
+}
+
+function isDecimalString(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)
+  )
+}
+
+function isSafeDeal(value: unknown): value is SafeDeal {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, [
+      'id',
+      'title',
+      'value',
+      'expectedCloseDate',
+      'ownerSalesRepId',
+      'companyId',
+      'stage',
+      'stageBeforeClosure',
+      'createdAt',
+      'updatedAt',
+    ]) &&
+    typeof value.id === 'string' &&
+    /^[\da-f]{24}$/i.test(value.id) &&
+    typeof value.title === 'string' &&
+    value.title.length > 0 &&
+    isDecimalString(value.value) &&
+    typeof value.expectedCloseDate === 'string' &&
+    Number.isFinite(Date.parse(value.expectedCloseDate)) &&
+    typeof value.ownerSalesRepId === 'string' &&
+    /^[\da-f]{24}$/i.test(value.ownerSalesRepId) &&
+    typeof value.companyId === 'string' &&
+    /^[\da-f]{24}$/i.test(value.companyId) &&
+    isDealRecordStage(value.stage) &&
+    (value.stageBeforeClosure === null ||
+      isDealRecordStage(value.stageBeforeClosure)) &&
+    typeof value.createdAt === 'string' &&
+    Number.isFinite(Date.parse(value.createdAt)) &&
+    typeof value.updatedAt === 'string' &&
+    Number.isFinite(Date.parse(value.updatedAt))
+  )
+}
+
+function isSafeDealListItem(value: unknown): value is SafeDealListItem {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, [
+      'id',
+      'title',
+      'value',
+      'expectedCloseDate',
+      'ownerSalesRepId',
+      'companyId',
+      'stage',
+      'stageBeforeClosure',
+      'createdAt',
+      'updatedAt',
+      'companyName',
+    ]) &&
+    isSafeDeal({
+      id: value.id,
+      title: value.title,
+      value: value.value,
+      expectedCloseDate: value.expectedCloseDate,
+      ownerSalesRepId: value.ownerSalesRepId,
+      companyId: value.companyId,
+      stage: value.stage,
+      stageBeforeClosure: value.stageBeforeClosure,
+      createdAt: value.createdAt,
+      updatedAt: value.updatedAt,
+    }) &&
+    (typeof value.companyName === 'string' || value.companyName === null)
+  )
+}
+
+function isDealsPagination(value: unknown): value is DealsPagination {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ['page', 'pageSize', 'total', 'totalPages']) &&
+    typeof value.page === 'number' &&
+    Number.isSafeInteger(value.page) &&
+    value.page > 0 &&
+    typeof value.pageSize === 'number' &&
+    Number.isSafeInteger(value.pageSize) &&
+    value.pageSize > 0 &&
+    value.pageSize <= 100 &&
+    typeof value.total === 'number' &&
+    Number.isSafeInteger(value.total) &&
+    value.total >= 0 &&
+    typeof value.totalPages === 'number' &&
+    Number.isSafeInteger(value.totalPages) &&
+    value.totalPages >= 0
+  )
+}
+
+function isDealsResponse(value: unknown): value is DealsResponse {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ['deals', 'pagination']) &&
+    Array.isArray(value.deals) &&
+    value.deals.every(isSafeDealListItem) &&
+    isDealsPagination(value.pagination)
+  )
+}
+
+function isDealResponse(value: unknown): value is DealResponse {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ['deal']) &&
+    isSafeDeal(value.deal)
+  )
+}
+
+function isSafeDealCollaborator(value: unknown): value is SafeDealCollaborator {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ['salesRepId', 'permission']) &&
+    typeof value.salesRepId === 'string' &&
+    /^[\da-f]{24}$/i.test(value.salesRepId) &&
+    (value.permission === 'VIEW' || value.permission === 'EDIT')
+  )
+}
+
+function isDealCollaboratorsResponse(
+  value: unknown,
+): value is DealCollaboratorsResponse {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ['collaborators']) ||
+    !Array.isArray(value.collaborators) ||
+    !value.collaborators.every(isSafeDealCollaborator)
+  ) {
+    return false
+  }
+  const collaboratorIds = value.collaborators.map((item) =>
+    item.salesRepId.toLowerCase(),
+  )
+  return new Set(collaboratorIds).size === collaboratorIds.length
 }
 
 function isApiErrorDetail(value: unknown): value is ApiErrorDetail {
@@ -222,6 +533,41 @@ function formatExpectedCloseDate(value: string): string {
   }).format(new Date(value))
 }
 
+function getSafeExternalUrl(value: string): string | null {
+  try {
+    const url = new URL(value)
+    if (
+      (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+      url.username.length > 0 ||
+      url.password.length > 0
+    ) {
+      return null
+    }
+    return url.href
+  } catch {
+    return null
+  }
+}
+
+function isValidCompanyWebsite(value: string): boolean {
+  try {
+    const url = new URL(value.trim())
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function formatCompanyDate(value: string): string {
+  return new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(new Date(value))
+}
+
 function getDismissalErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     switch (error.status) {
@@ -289,6 +635,38 @@ function getNetworkErrorMessage(error: unknown, fallback: string): string {
     return error.message
   }
   return fallback
+}
+
+function getDealRequestErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiError) {
+    switch (error.status) {
+      case 403:
+        return 'You do not have permission to complete this Deal request.'
+      case 404:
+        return 'This Deal or one of its related records is no longer available.'
+      case 409:
+        return 'This Deal has changed. Refresh the details and try again.'
+      default:
+        return error.message
+    }
+  }
+  return getNetworkErrorMessage(error, fallback)
+}
+
+function getDealDateInputValue(value: string): string {
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : ''
+}
+
+function toUtcDealDateTime(value: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return null
+  }
+  const date = new Date(`${value}T00:00:00.000Z`)
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+    return null
+  }
+  return date.toISOString()
 }
 
 interface LoginScreenProps {
@@ -773,6 +1151,1641 @@ function ModulePlaceholder({ module }: { module: Exclude<AppModule, 'dashboard'>
   )
 }
 
+function CompanyProperties({ company }: { company: CompanyRecord }) {
+  const websiteUrl = getSafeExternalUrl(company.website)
+  const isArchived = company.archivedAt !== null
+
+  return (
+    <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+      <div>
+        <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+          Industry
+        </dt>
+        <dd className="mt-1 break-words text-sm text-slate-800">{company.industry}</dd>
+      </div>
+      <div>
+        <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+          Website
+        </dt>
+        <dd className="mt-1 break-all text-sm">
+          {websiteUrl ? (
+            <a
+              className="text-blue-700 underline underline-offset-2 hover:text-blue-800"
+              href={websiteUrl}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              {company.website}
+            </a>
+          ) : (
+            <span className="text-slate-800">{company.website}</span>
+          )}
+        </dd>
+      </div>
+      <div>
+        <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+          Owner Sales Rep ID
+        </dt>
+        <dd className="mt-1 break-all font-mono text-xs text-slate-800">
+          {company.ownerSalesRepId}
+        </dd>
+      </div>
+      <div>
+        <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+          Archive status
+        </dt>
+        <dd className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-800">
+          <span
+            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+              isArchived
+                ? 'bg-slate-100 text-slate-700'
+                : 'bg-emerald-50 text-emerald-800'
+            }`}
+          >
+            {isArchived ? 'Archived' : 'Active'}
+          </span>
+          {company.archivedAt && (
+            <span className="text-xs text-slate-500">
+              Archived {formatCompanyDate(company.archivedAt)}
+            </span>
+          )}
+        </dd>
+      </div>
+    </dl>
+  )
+}
+
+type CompanyDetailState =
+  | { companyId: string; status: 'loading' }
+  | { companyId: string; status: 'loaded'; company: CompanyRecord }
+  | { companyId: string; status: 'error'; message: string }
+
+type CompanyArchiveAction = 'archive' | 'restore'
+
+interface CompaniesModuleProps {
+  user: SafeUser
+  sessionToken: string | null
+  onSessionExpired: () => void
+}
+
+function CompaniesModule({
+  user,
+  sessionToken,
+  onSessionExpired,
+}: CompaniesModuleProps) {
+  const isManager = user.role === 'MANAGER'
+  const [companies, setCompanies] = useState<CompanyRecord[] | null>(null)
+  const [companiesLoading, setCompaniesLoading] = useState(true)
+  const [companiesError, setCompaniesError] = useState('')
+  const [listRetry, setListRetry] = useState(0)
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(null)
+  const [companyDetail, setCompanyDetail] = useState<CompanyDetailState | null>(null)
+  const [detailRetry, setDetailRetry] = useState(0)
+  const [companyEditOpen, setCompanyEditOpen] = useState(false)
+  const [companyEditName, setCompanyEditName] = useState('')
+  const [companyEditIndustry, setCompanyEditIndustry] = useState('')
+  const [companyEditWebsite, setCompanyEditWebsite] = useState('')
+  const [companyEditOwnerSalesRepId, setCompanyEditOwnerSalesRepId] = useState('')
+  const [companyEditOwnerChanged, setCompanyEditOwnerChanged] = useState(false)
+  const [companyEditPending, setCompanyEditPending] = useState(false)
+  const [companyEditError, setCompanyEditError] = useState('')
+  const [companyEditFieldErrors, setCompanyEditFieldErrors] =
+    useState<CompanyEditFieldErrors>({})
+  const [companyEditSuccess, setCompanyEditSuccess] = useState('')
+  const [companyArchiveConfirmation, setCompanyArchiveConfirmation] =
+    useState<CompanyArchiveAction | null>(null)
+  const [companyArchivePending, setCompanyArchivePending] = useState(false)
+  const [companyArchiveError, setCompanyArchiveError] = useState('')
+  const [companyArchiveSuccess, setCompanyArchiveSuccess] = useState('')
+  const [creationOpen, setCreationOpen] = useState(false)
+  const [companyName, setCompanyName] = useState('')
+  const [companyIndustry, setCompanyIndustry] = useState('')
+  const [companyWebsite, setCompanyWebsite] = useState('')
+  const [ownerSalesRepId, setOwnerSalesRepId] = useState('')
+  const [companyCreationPending, setCompanyCreationPending] = useState(false)
+  const [companyCreationError, setCompanyCreationError] = useState('')
+  const [companyCreationFieldErrors, setCompanyCreationFieldErrors] =
+    useState<CompanyCreationFieldErrors>({})
+  const [companyCreationSuccess, setCompanyCreationSuccess] = useState('')
+  const [salesRepOptions, setSalesRepOptions] = useState<SalesRepOption[] | null>(null)
+  const [salesRepOptionsLoading, setSalesRepOptionsLoading] = useState(true)
+  const [salesRepOptionsError, setSalesRepOptionsError] = useState('')
+  const [salesRepOptionsRetry, setSalesRepOptionsRetry] = useState(0)
+  const companyDetailsHeadingRef = useRef<HTMLHeadingElement | null>(null)
+  const companyEditNameInputRef = useRef<HTMLInputElement | null>(null)
+  const companyEditButtonRef = useRef<HTMLButtonElement | null>(null)
+  const restoreCompanyEditFocusRef = useRef(false)
+  const companyEditRequestControllerRef = useRef<AbortController | null>(null)
+  const companyArchiveActionButtonRef = useRef<HTMLButtonElement | null>(null)
+  const companyArchiveConfirmButtonRef = useRef<HTMLButtonElement | null>(null)
+  const restoreCompanyArchiveFocusRef = useRef(false)
+  const companyArchiveRequestControllerRef = useRef<AbortController | null>(null)
+  const selectedCompanyIdRef = useRef(selectedCompanyId)
+  selectedCompanyIdRef.current = selectedCompanyId
+  const companySelectionButtonRefs = useRef(new Map<string, HTMLButtonElement>())
+  const restoreFocusCompanyIdRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    return () => {
+      companyEditRequestControllerRef.current?.abort()
+      companyArchiveRequestControllerRef.current?.abort()
+    }
+  }, [selectedCompanyId])
+
+  useEffect(() => {
+    if (companyEditOpen) {
+      companyEditNameInputRef.current?.focus()
+    } else if (restoreCompanyEditFocusRef.current) {
+      restoreCompanyEditFocusRef.current = false
+      companyEditButtonRef.current?.focus()
+    }
+  }, [companyEditOpen])
+
+  useEffect(() => {
+    if (companyArchiveConfirmation) {
+      companyArchiveConfirmButtonRef.current?.focus()
+    } else if (restoreCompanyArchiveFocusRef.current) {
+      restoreCompanyArchiveFocusRef.current = false
+      companyArchiveActionButtonRef.current?.focus()
+    }
+  }, [companyArchiveConfirmation])
+
+  useEffect(() => {
+    if (selectedCompanyId) {
+      companyDetailsHeadingRef.current?.focus()
+      return
+    }
+
+    const companyId = restoreFocusCompanyIdRef.current
+    if (companyId) {
+      restoreFocusCompanyIdRef.current = null
+      companySelectionButtonRefs.current.get(companyId)?.focus()
+    }
+  }, [selectedCompanyId])
+
+  useEffect(() => {
+    if (!sessionToken) {
+      setCompaniesLoading(false)
+      setCompaniesError('Your session is unavailable. Sign in again to continue.')
+      return
+    }
+
+    let active = true
+    const controller = new AbortController()
+    setCompaniesLoading(true)
+    setCompaniesError('')
+
+    void (async () => {
+      try {
+        const payload = await requestJson('/companies', {
+          token: sessionToken,
+          signal: controller.signal,
+        })
+        if (!isCompaniesResponse(payload)) {
+          throw new Error('The server returned an unexpected Companies response.')
+        }
+        if (active) {
+          setCompanies(payload.companies)
+        }
+      } catch (error) {
+        if (!active || controller.signal.aborted) {
+          return
+        }
+        if (error instanceof ApiError && error.status === 401) {
+          onSessionExpired()
+          return
+        }
+        setCompaniesError(
+          getNetworkErrorMessage(
+            error,
+            'Unable to load Companies. Check your connection and try again.',
+          ),
+        )
+      } finally {
+        if (active) {
+          setCompaniesLoading(false)
+        }
+      }
+    })()
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [sessionToken, listRetry, onSessionExpired])
+
+  useEffect(() => {
+    if ((!creationOpen && !companyEditOpen) || !isManager) {
+      return
+    }
+
+    if (!sessionToken) {
+      setSalesRepOptions(null)
+      setSalesRepOptionsLoading(false)
+      setSalesRepOptionsError('Your session is unavailable. Sign in again to continue.')
+      return
+    }
+
+    let active = true
+    const controller = new AbortController()
+    setSalesRepOptions(null)
+    setSalesRepOptionsLoading(true)
+    setSalesRepOptionsError('')
+
+    void (async () => {
+      try {
+        const payload = await requestJson('/users/sales-reps', {
+          token: sessionToken,
+          signal: controller.signal,
+        })
+        if (!isSalesRepOptionsResponse(payload)) {
+          throw new Error('The server returned an unexpected Sales Rep options response.')
+        }
+        if (active) {
+          setSalesRepOptions(payload.users)
+        }
+      } catch (error) {
+        if (!active || controller.signal.aborted) {
+          return
+        }
+        if (error instanceof ApiError && error.status === 401) {
+          onSessionExpired()
+          return
+        }
+        setSalesRepOptionsError(
+          getNetworkErrorMessage(
+            error,
+            'Unable to load Sales Rep options. Check your connection and try again.',
+          ),
+        )
+      } finally {
+        if (active) {
+          setSalesRepOptionsLoading(false)
+        }
+      }
+    })()
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [
+    creationOpen,
+    companyEditOpen,
+    isManager,
+    sessionToken,
+    salesRepOptionsRetry,
+    onSessionExpired,
+  ])
+
+  useEffect(() => {
+    if (!selectedCompanyId) {
+      return
+    }
+
+    const companyId = selectedCompanyId
+    let active = true
+    const controller = new AbortController()
+    setCompanyDetail({ companyId, status: 'loading' })
+
+    if (!sessionToken) {
+      setCompanyDetail({
+        companyId,
+        status: 'error',
+        message: 'Your session is unavailable. Sign in again to continue.',
+      })
+      return () => {
+        active = false
+        controller.abort()
+      }
+    }
+
+    void (async () => {
+      try {
+        const payload = await requestJson(
+          `/companies/${encodeURIComponent(companyId)}`,
+          { token: sessionToken, signal: controller.signal },
+        )
+        if (!isCompanyResponse(payload) || payload.company.id !== companyId) {
+          throw new Error('The server returned an unexpected Company response.')
+        }
+        if (active && !controller.signal.aborted) {
+          setCompanyDetail({ companyId, status: 'loaded', company: payload.company })
+        }
+      } catch (error) {
+        if (!active || controller.signal.aborted) {
+          return
+        }
+        if (error instanceof ApiError && error.status === 401) {
+          onSessionExpired()
+          return
+        }
+        setCompanyDetail({
+          companyId,
+          status: 'error',
+          message: getNetworkErrorMessage(
+            error,
+            'Unable to load Company details. Check your connection and try again.',
+          ),
+        })
+      }
+    })()
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [sessionToken, selectedCompanyId, detailRetry, onSessionExpired])
+
+  function openCompanyCreation() {
+    setCompanyName('')
+    setCompanyIndustry('')
+    setCompanyWebsite('')
+    setOwnerSalesRepId('')
+    setCompanyCreationError('')
+    setCompanyCreationFieldErrors({})
+    setCompanyCreationSuccess('')
+    setSalesRepOptions(null)
+    setSalesRepOptionsError('')
+    setSalesRepOptionsLoading(isManager)
+    setCreationOpen(true)
+  }
+
+  function closeCompanyCreation() {
+    if (companyCreationPending) {
+      return
+    }
+    setCreationOpen(false)
+    setCompanyName('')
+    setCompanyIndustry('')
+    setCompanyWebsite('')
+    setOwnerSalesRepId('')
+    setCompanyCreationError('')
+    setCompanyCreationFieldErrors({})
+  }
+
+  function clearCompanyCreationFieldError(field: CompanyCreationField) {
+    setCompanyCreationFieldErrors((current) => {
+      if (!current[field]) {
+        return current
+      }
+      const next = { ...current }
+      delete next[field]
+      return next
+    })
+    setCompanyCreationError('')
+  }
+
+  async function submitCompanyCreation(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (companyCreationPending) {
+      return
+    }
+
+    const normalizedName = companyName.trim()
+    const normalizedIndustry = companyIndustry.trim()
+    const normalizedWebsite = companyWebsite.trim()
+    const fieldErrors: CompanyCreationFieldErrors = {}
+
+    if (!normalizedName) {
+      fieldErrors.name = 'Enter a Company name.'
+    }
+    if (!normalizedIndustry) {
+      fieldErrors.industry = 'Enter an industry.'
+    }
+    if (!normalizedWebsite || !isValidCompanyWebsite(normalizedWebsite)) {
+      fieldErrors.website = 'Enter a valid website URL.'
+    }
+    if (
+      isManager &&
+      (!ownerSalesRepId ||
+        !salesRepOptions?.some((salesRep) => salesRep.id === ownerSalesRepId))
+    ) {
+      fieldErrors.ownerSalesRepId = 'Select an available Sales Rep.'
+    }
+
+    if (Object.keys(fieldErrors).length > 0) {
+      setCompanyCreationFieldErrors(fieldErrors)
+      setCompanyCreationError('Please correct the highlighted fields.')
+      return
+    }
+
+    if (!sessionToken) {
+      onSessionExpired()
+      return
+    }
+
+    setCompanyCreationPending(true)
+    setCompanyCreationError('')
+    setCompanyCreationFieldErrors({})
+
+    try {
+      const body = isManager
+        ? {
+            name: normalizedName,
+            industry: normalizedIndustry,
+            website: normalizedWebsite,
+            ownerSalesRepId,
+          }
+        : {
+            name: normalizedName,
+            industry: normalizedIndustry,
+            website: normalizedWebsite,
+          }
+      const payload = await requestJson('/companies', {
+        method: 'POST',
+        token: sessionToken,
+        body,
+      })
+      if (!isCompanyResponse(payload)) {
+        throw new Error('The server returned an unexpected Company response.')
+      }
+
+      const createdCompany = payload.company
+      setCompanies((current) => [
+        createdCompany,
+        ...(current ?? []).filter((company) => company.id !== createdCompany.id),
+      ])
+      setCompanyCreationSuccess(`${createdCompany.name} was created successfully.`)
+      setCreationOpen(false)
+      setCompanyName('')
+      setCompanyIndustry('')
+      setCompanyWebsite('')
+      setOwnerSalesRepId('')
+      setListRetry((attempt) => attempt + 1)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+        return
+      }
+
+      if (error instanceof ApiError) {
+        const serverFieldErrors: CompanyCreationFieldErrors = {}
+        for (const detail of error.details) {
+          switch (detail.field) {
+            case 'name':
+              serverFieldErrors.name = detail.message
+              break
+            case 'industry':
+              serverFieldErrors.industry = detail.message
+              break
+            case 'website':
+              serverFieldErrors.website = detail.message
+              break
+            case 'ownerSalesRepId':
+              serverFieldErrors.ownerSalesRepId = detail.message
+              break
+          }
+        }
+        setCompanyCreationFieldErrors(serverFieldErrors)
+      }
+      setCompanyCreationError(
+        getNetworkErrorMessage(
+          error,
+          'Unable to create the Company. Check your connection and try again.',
+        ),
+      )
+    } finally {
+      setCompanyCreationPending(false)
+    }
+  }
+
+  function openCompanyEdit(company: CompanyRecord) {
+    setCompanyEditName(company.name)
+    setCompanyEditIndustry(company.industry)
+    setCompanyEditWebsite(company.website)
+    setCompanyEditOwnerSalesRepId(company.ownerSalesRepId)
+    setCompanyEditOwnerChanged(false)
+    setCompanyEditError('')
+    setCompanyEditFieldErrors({})
+    setCompanyEditSuccess('')
+    setSalesRepOptions(null)
+    setSalesRepOptionsError('')
+    setSalesRepOptionsLoading(isManager)
+    setCompanyEditOpen(true)
+  }
+
+  function closeCompanyEdit() {
+    if (companyEditPending) {
+      return
+    }
+    restoreCompanyEditFocusRef.current = true
+    setCompanyEditOpen(false)
+    setCompanyEditError('')
+    setCompanyEditFieldErrors({})
+  }
+
+  function clearCompanyEditFieldError(field: CompanyEditField) {
+    setCompanyEditFieldErrors((current) => {
+      if (!current[field]) {
+        return current
+      }
+      const next = { ...current }
+      delete next[field]
+      return next
+    })
+    setCompanyEditError('')
+  }
+
+  async function submitCompanyEdit(
+    event: FormEvent<HTMLFormElement>,
+    company: CompanyRecord,
+  ) {
+    event.preventDefault()
+    if (companyEditPending) {
+      return
+    }
+
+    const normalizedName = companyEditName.trim()
+    const normalizedIndustry = companyEditIndustry.trim()
+    const normalizedWebsite = companyEditWebsite.trim()
+    const fieldErrors: CompanyEditFieldErrors = {}
+
+    if (!normalizedName) {
+      fieldErrors.name = 'Enter a Company name.'
+    }
+    if (!normalizedIndustry) {
+      fieldErrors.industry = 'Enter an industry.'
+    }
+    if (!normalizedWebsite || !isValidCompanyWebsite(normalizedWebsite)) {
+      fieldErrors.website = 'Enter a valid website URL.'
+    }
+    if (
+      isManager &&
+      companyEditOwnerChanged &&
+      (!companyEditOwnerSalesRepId ||
+        !salesRepOptions?.some(
+          (salesRep) => salesRep.id === companyEditOwnerSalesRepId,
+        ))
+    ) {
+      fieldErrors.ownerSalesRepId = 'Select an available Sales Rep.'
+    }
+
+    if (Object.keys(fieldErrors).length > 0) {
+      setCompanyEditFieldErrors(fieldErrors)
+      setCompanyEditError('Please correct the highlighted fields.')
+      return
+    }
+
+    if (!sessionToken) {
+      onSessionExpired()
+      return
+    }
+
+    const companyId = company.id
+    const controller = new AbortController()
+    companyEditRequestControllerRef.current = controller
+    setCompanyEditPending(true)
+    setCompanyEditError('')
+    setCompanyEditFieldErrors({})
+
+    try {
+      const body = {
+        name: normalizedName,
+        industry: normalizedIndustry,
+        website: normalizedWebsite,
+        ...(isManager && companyEditOwnerChanged
+          ? { ownerSalesRepId: companyEditOwnerSalesRepId }
+          : {}),
+      }
+      const payload = await requestJson(
+        `/companies/${encodeURIComponent(companyId)}`,
+        {
+          method: 'PATCH',
+          token: sessionToken,
+          body,
+          signal: controller.signal,
+        },
+      )
+      if (!isCompanyResponse(payload) || payload.company.id !== companyId) {
+        throw new Error('The server returned an unexpected Company response.')
+      }
+      if (
+        controller.signal.aborted ||
+        selectedCompanyIdRef.current !== companyId
+      ) {
+        return
+      }
+
+      const updatedCompany = payload.company
+      setCompanyDetail({ companyId, status: 'loaded', company: updatedCompany })
+      setCompanies((current) => [
+        updatedCompany,
+        ...(current ?? []).filter((item) => item.id !== updatedCompany.id),
+      ])
+      setCompanyEditSuccess(`${updatedCompany.name} was updated successfully.`)
+      restoreCompanyEditFocusRef.current = true
+      setCompanyEditOpen(false)
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        selectedCompanyIdRef.current !== companyId
+      ) {
+        return
+      }
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+        return
+      }
+      if (error instanceof ApiError) {
+        const serverFieldErrors: CompanyEditFieldErrors = {}
+        for (const detail of error.details) {
+          switch (detail.field) {
+            case 'name':
+              serverFieldErrors.name = detail.message
+              break
+            case 'industry':
+              serverFieldErrors.industry = detail.message
+              break
+            case 'website':
+              serverFieldErrors.website = detail.message
+              break
+            case 'ownerSalesRepId':
+              serverFieldErrors.ownerSalesRepId = detail.message
+              break
+          }
+        }
+        setCompanyEditFieldErrors(serverFieldErrors)
+        if (error.status === 403) {
+          setCompanyEditError('You do not have permission to edit this Company.')
+          return
+        }
+        if (error.status === 404) {
+          setCompanyEditError('This Company is no longer available.')
+          return
+        }
+      }
+      setCompanyEditError(
+        getNetworkErrorMessage(
+          error,
+          'Unable to update the Company. Check your connection and try again.',
+        ),
+      )
+    } finally {
+      if (
+        !controller.signal.aborted &&
+        selectedCompanyIdRef.current === companyId &&
+        companyEditRequestControllerRef.current === controller
+      ) {
+        companyEditRequestControllerRef.current = null
+        setCompanyEditPending(false)
+      }
+    }
+  }
+
+  function openCompanyArchiveConfirmation(action: CompanyArchiveAction) {
+    setCompanyArchiveError('')
+    setCompanyArchiveSuccess('')
+    setCompanyArchiveConfirmation(action)
+  }
+
+  function closeCompanyArchiveConfirmation() {
+    if (companyArchivePending) {
+      return
+    }
+    restoreCompanyArchiveFocusRef.current = true
+    setCompanyArchiveConfirmation(null)
+    setCompanyArchiveError('')
+  }
+
+  async function submitCompanyArchiveAction(
+    action: CompanyArchiveAction,
+    company: CompanyRecord,
+  ) {
+    if (companyArchivePending || !isManager) {
+      return
+    }
+    if (!sessionToken) {
+      onSessionExpired()
+      return
+    }
+
+    const companyId = company.id
+    const controller = new AbortController()
+    companyArchiveRequestControllerRef.current = controller
+    setCompanyArchivePending(true)
+    setCompanyArchiveError('')
+
+    try {
+      const payload = await requestJson(
+        `/companies/${encodeURIComponent(companyId)}/${action}`,
+        {
+          method: 'POST',
+          token: sessionToken,
+          signal: controller.signal,
+        },
+      )
+      if (!isCompanyResponse(payload) || payload.company.id !== companyId) {
+        throw new Error('The server returned an unexpected Company response.')
+      }
+      if (
+        controller.signal.aborted ||
+        selectedCompanyIdRef.current !== companyId
+      ) {
+        return
+      }
+
+      const updatedCompany = payload.company
+      setCompanyDetail({ companyId, status: 'loaded', company: updatedCompany })
+      setCompanies((current) => [
+        updatedCompany,
+        ...(current ?? []).filter((item) => item.id !== updatedCompany.id),
+      ])
+      setCompanyArchiveSuccess(
+        `${updatedCompany.name} was ${action === 'archive' ? 'archived' : 'restored'} successfully.`,
+      )
+      restoreCompanyArchiveFocusRef.current = true
+      setCompanyArchiveConfirmation(null)
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        selectedCompanyIdRef.current !== companyId
+      ) {
+        return
+      }
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+        return
+      }
+      if (error instanceof ApiError && error.status === 403) {
+        setCompanyArchiveError(
+          `You do not have permission to ${action} this Company.`,
+        )
+        return
+      }
+      if (error instanceof ApiError && error.status === 404) {
+        setCompanyArchiveError('This Company is no longer available.')
+        return
+      }
+      setCompanyArchiveError(
+        getNetworkErrorMessage(
+          error,
+          `Unable to ${action} the Company. Check your connection and try again.`,
+        ),
+      )
+    } finally {
+      if (
+        !controller.signal.aborted &&
+        selectedCompanyIdRef.current === companyId &&
+        companyArchiveRequestControllerRef.current === controller
+      ) {
+        companyArchiveRequestControllerRef.current = null
+        setCompanyArchivePending(false)
+      }
+    }
+  }
+
+  function retryCompanies() {
+    setCompaniesError('')
+    setListRetry((attempt) => attempt + 1)
+  }
+
+  function retrySalesRepOptions() {
+    setSalesRepOptionsError('')
+    setSalesRepOptionsRetry((attempt) => attempt + 1)
+  }
+
+  function selectCompany(companyId: string) {
+    companyEditRequestControllerRef.current?.abort()
+    companyEditRequestControllerRef.current = null
+    companyArchiveRequestControllerRef.current?.abort()
+    companyArchiveRequestControllerRef.current = null
+    restoreFocusCompanyIdRef.current = null
+    setCompanyEditOpen(false)
+    setCompanyEditPending(false)
+    setCompanyArchiveConfirmation(null)
+    setCompanyArchivePending(false)
+    setCompanyArchiveSuccess('')
+    setCompanyArchiveError('')
+    setCompanyDetail({ companyId, status: 'loading' })
+    setSelectedCompanyId(companyId)
+  }
+
+  function returnToCompanyList() {
+    companyEditRequestControllerRef.current?.abort()
+    companyEditRequestControllerRef.current = null
+    companyArchiveRequestControllerRef.current?.abort()
+    companyArchiveRequestControllerRef.current = null
+    restoreFocusCompanyIdRef.current = selectedCompanyId
+    setCompanyEditOpen(false)
+    setCompanyEditPending(false)
+    setCompanyArchiveConfirmation(null)
+    setCompanyArchivePending(false)
+    setCompanyArchiveSuccess('')
+    setCompanyArchiveError('')
+    setSelectedCompanyId(null)
+    setCompanyDetail(null)
+  }
+
+  function retryCompanyDetails() {
+    if (!selectedCompanyId) {
+      return
+    }
+    setCompanyDetail({ companyId: selectedCompanyId, status: 'loading' })
+    setDetailRetry((attempt) => attempt + 1)
+  }
+
+  if (selectedCompanyId) {
+    const matchingDetail =
+      companyDetail?.companyId === selectedCompanyId ? companyDetail : null
+
+    return (
+      <section aria-labelledby="company-details-heading">
+        <button
+          className="mb-6 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100"
+          disabled={companyArchivePending}
+          onClick={returnToCompanyList}
+          type="button"
+        >
+          <span aria-hidden="true" className="mr-2">
+            ←
+          </span>
+          Back to Companies
+        </button>
+
+        <h1
+          className="mb-6 break-words text-2xl font-bold tracking-tight text-slate-900 focus:outline-none sm:text-3xl"
+          id="company-details-heading"
+          ref={companyDetailsHeadingRef}
+          tabIndex={-1}
+        >
+          {matchingDetail?.status === 'loaded'
+            ? matchingDetail.company.name
+            : 'Company details'}
+        </h1>
+
+        {matchingDetail?.status === 'loading' && (
+          <div
+            aria-live="polite"
+            className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-sm text-slate-600 shadow-sm"
+            role="status"
+          >
+            Loading Company details…
+          </div>
+        )}
+
+        {matchingDetail?.status === 'error' && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+            role="alert"
+          >
+            <span>{matchingDetail.message}</span>
+            <button
+              className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2 hover:text-rose-700 focus:outline-none focus:ring-4 focus:ring-rose-200"
+              onClick={retryCompanyDetails}
+              type="button"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {matchingDetail?.status === 'loaded' && (
+          <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
+            <div className="flex flex-wrap justify-between gap-3">
+              {isManager && (
+                <button
+                  className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+                  disabled={
+                    companyEditPending ||
+                    companyArchivePending ||
+                    companyEditOpen ||
+                    companyArchiveConfirmation !== null
+                  }
+                  onClick={() =>
+                    openCompanyArchiveConfirmation(
+                      matchingDetail.company.archivedAt ? 'restore' : 'archive',
+                    )
+                  }
+                  ref={companyArchiveActionButtonRef}
+                  type="button"
+                >
+                  {matchingDetail.company.archivedAt
+                    ? 'Restore Company'
+                    : 'Archive Company'}
+                </button>
+              )}
+              <button
+                aria-expanded={companyEditOpen}
+                className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={
+                  companyEditPending ||
+                  companyArchivePending ||
+                  companyArchiveConfirmation !== null
+                }
+                onClick={
+                  companyEditOpen
+                    ? closeCompanyEdit
+                    : () => openCompanyEdit(matchingDetail.company)
+                }
+                ref={companyEditButtonRef}
+                type="button"
+              >
+                {companyEditOpen ? 'Close edit form' : 'Edit Company'}
+              </button>
+            </div>
+
+            {companyEditSuccess && (
+              <p
+                aria-live="polite"
+                className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+                role="status"
+              >
+                {companyEditSuccess}
+              </p>
+            )}
+
+            {companyArchiveSuccess && (
+              <p
+                aria-live="polite"
+                className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+                role="status"
+              >
+                {companyArchiveSuccess}
+              </p>
+            )}
+
+            {isManager && companyArchiveConfirmation && (
+              <section
+                aria-labelledby="company-archive-confirmation-heading"
+                className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 sm:p-6"
+              >
+                <h2
+                  className="text-lg font-semibold text-slate-900"
+                  id="company-archive-confirmation-heading"
+                >
+                  {companyArchiveConfirmation === 'archive'
+                    ? 'Archive this Company?'
+                    : 'Restore this Company?'}
+                </h2>
+                <p className="mt-2 text-sm leading-6 text-slate-700">
+                  {companyArchiveConfirmation === 'archive'
+                    ? 'Archiving hides this Company from normal Sales Rep views, but does not delete the Company or its Deals.'
+                    : 'Restoring this Company makes it available again in normal Sales Rep views.'}
+                </p>
+                {companyArchiveError && (
+                  <p
+                    className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+                    role="alert"
+                  >
+                    {companyArchiveError}
+                  </p>
+                )}
+                <div className="mt-5 flex flex-wrap justify-end gap-3">
+                  <button
+                    className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+                    disabled={companyArchivePending}
+                    onClick={closeCompanyArchiveConfirmation}
+                    type="button"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:bg-blue-400"
+                    disabled={companyArchivePending}
+                    onClick={() =>
+                      void submitCompanyArchiveAction(
+                        companyArchiveConfirmation,
+                        matchingDetail.company,
+                      )
+                    }
+                    ref={companyArchiveConfirmButtonRef}
+                    type="button"
+                  >
+                    {companyArchivePending
+                      ? companyArchiveConfirmation === 'archive'
+                        ? 'Archiving…'
+                        : 'Restoring…'
+                      : companyArchiveConfirmation === 'archive'
+                        ? 'Confirm archive'
+                        : 'Confirm restore'}
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {companyEditOpen && (
+              <section
+                aria-labelledby="edit-company-heading"
+                className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-6"
+              >
+                <h2
+                  className="text-lg font-semibold text-slate-900"
+                  id="edit-company-heading"
+                >
+                  Edit Company
+                </h2>
+                <form
+                  className="mt-5 space-y-5"
+                  noValidate
+                  onSubmit={(event) => {
+                    void submitCompanyEdit(event, matchingDetail.company)
+                  }}
+                >
+                  <div className="grid gap-5 md:grid-cols-2">
+                    <div>
+                      <label
+                        className="block text-sm font-medium text-slate-700"
+                        htmlFor="edit-company-name"
+                      >
+                        Company name <span aria-hidden="true">*</span>
+                      </label>
+                      <input
+                        aria-describedby={
+                          companyEditFieldErrors.name
+                            ? 'edit-company-name-error'
+                            : undefined
+                        }
+                        aria-invalid={Boolean(companyEditFieldErrors.name)}
+                        autoComplete="organization"
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                        id="edit-company-name"
+                        onChange={(event) => {
+                          setCompanyEditName(event.target.value)
+                          clearCompanyEditFieldError('name')
+                        }}
+                        ref={companyEditNameInputRef}
+                        required
+                        value={companyEditName}
+                      />
+                      {companyEditFieldErrors.name && (
+                        <p
+                          className="mt-1 text-sm text-rose-700"
+                          id="edit-company-name-error"
+                        >
+                          {companyEditFieldErrors.name}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        className="block text-sm font-medium text-slate-700"
+                        htmlFor="edit-company-industry"
+                      >
+                        Industry <span aria-hidden="true">*</span>
+                      </label>
+                      <input
+                        aria-describedby={
+                          companyEditFieldErrors.industry
+                            ? 'edit-company-industry-error'
+                            : undefined
+                        }
+                        aria-invalid={Boolean(companyEditFieldErrors.industry)}
+                        autoComplete="organization-title"
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                        id="edit-company-industry"
+                        onChange={(event) => {
+                          setCompanyEditIndustry(event.target.value)
+                          clearCompanyEditFieldError('industry')
+                        }}
+                        required
+                        value={companyEditIndustry}
+                      />
+                      {companyEditFieldErrors.industry && (
+                        <p
+                          className="mt-1 text-sm text-rose-700"
+                          id="edit-company-industry-error"
+                        >
+                          {companyEditFieldErrors.industry}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        className="block text-sm font-medium text-slate-700"
+                        htmlFor="edit-company-website"
+                      >
+                        Website <span aria-hidden="true">*</span>
+                      </label>
+                      <input
+                        aria-describedby={
+                          companyEditFieldErrors.website
+                            ? 'edit-company-website-error'
+                            : undefined
+                        }
+                        aria-invalid={Boolean(companyEditFieldErrors.website)}
+                        autoComplete="url"
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                        id="edit-company-website"
+                        inputMode="url"
+                        onChange={(event) => {
+                          setCompanyEditWebsite(event.target.value)
+                          clearCompanyEditFieldError('website')
+                        }}
+                        required
+                        type="text"
+                        value={companyEditWebsite}
+                      />
+                      {companyEditFieldErrors.website && (
+                        <p
+                          className="mt-1 text-sm text-rose-700"
+                          id="edit-company-website-error"
+                        >
+                          {companyEditFieldErrors.website}
+                        </p>
+                      )}
+                    </div>
+
+                    {isManager && (
+                      <div>
+                        <label
+                          className="block text-sm font-medium text-slate-700"
+                          htmlFor="edit-company-owner-sales-rep"
+                        >
+                          Owner Sales Rep
+                        </label>
+                        <select
+                          aria-describedby={
+                            companyEditFieldErrors.ownerSalesRepId
+                              ? 'edit-company-owner-sales-rep-error'
+                              : undefined
+                          }
+                          aria-invalid={Boolean(
+                            companyEditFieldErrors.ownerSalesRepId,
+                          )}
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-50"
+                          disabled={
+                            companyEditPending ||
+                            salesRepOptionsLoading ||
+                            !salesRepOptions ||
+                            salesRepOptions.length === 0
+                          }
+                          id="edit-company-owner-sales-rep"
+                          onChange={(event) => {
+                            setCompanyEditOwnerSalesRepId(event.target.value)
+                            setCompanyEditOwnerChanged(true)
+                            clearCompanyEditFieldError('ownerSalesRepId')
+                          }}
+                          value={companyEditOwnerSalesRepId}
+                        >
+                          {!salesRepOptions?.some(
+                            (salesRep) =>
+                              salesRep.id === matchingDetail.company.ownerSalesRepId,
+                          ) && (
+                            <option value={matchingDetail.company.ownerSalesRepId}>
+                              Current owner
+                            </option>
+                          )}
+                          {salesRepOptions?.map((salesRep) => (
+                            <option key={salesRep.id} value={salesRep.id}>
+                              {salesRep.name} ({salesRep.email})
+                            </option>
+                          ))}
+                        </select>
+                        {salesRepOptionsLoading && (
+                          <p
+                            aria-live="polite"
+                            className="mt-1 text-sm text-slate-500"
+                            role="status"
+                          >
+                            Loading Sales Rep options…
+                          </p>
+                        )}
+                        {salesRepOptionsError && (
+                          <div
+                            className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800"
+                            role="alert"
+                          >
+                            <span>{salesRepOptionsError}</span>
+                            <button
+                              className="font-semibold underline underline-offset-2 hover:text-rose-700 focus:outline-none focus:ring-4 focus:ring-rose-200"
+                              onClick={retrySalesRepOptions}
+                              type="button"
+                            >
+                              Retry
+                            </button>
+                          </div>
+                        )}
+                        {!salesRepOptionsLoading &&
+                          salesRepOptions?.length === 0 && (
+                            <p
+                              aria-live="polite"
+                              className="mt-1 text-sm text-slate-600"
+                              role="status"
+                            >
+                              No Sales Rep accounts are available to assign.
+                            </p>
+                          )}
+                        {companyEditFieldErrors.ownerSalesRepId && (
+                          <p
+                            className="mt-1 text-sm text-rose-700"
+                            id="edit-company-owner-sales-rep-error"
+                          >
+                            {companyEditFieldErrors.ownerSalesRepId}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {companyEditError && (
+                    <p
+                      className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+                      role="alert"
+                    >
+                      {companyEditError}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap justify-end gap-3">
+                    <button
+                      className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={companyEditPending}
+                      onClick={closeCompanyEdit}
+                      type="button"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:bg-blue-400"
+                      disabled={companyEditPending}
+                      type="submit"
+                    >
+                      {companyEditPending ? 'Saving Company…' : 'Save changes'}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            )}
+
+            <div className="mt-7 border-t border-slate-100 pt-6">
+              <CompanyProperties company={matchingDetail.company} />
+            </div>
+          </article>
+        )}
+
+        {!matchingDetail && (
+          <div
+            aria-live="polite"
+            className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-sm text-slate-600 shadow-sm"
+            role="status"
+          >
+            Loading Company details…
+          </div>
+        )}
+      </section>
+    )
+  }
+
+  return (
+    <section aria-labelledby="companies-heading">
+      <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-sm font-semibold text-blue-700">Directory</p>
+          <h1
+            className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl"
+            id="companies-heading"
+          >
+            Companies
+          </h1>
+          <p className="mt-2 text-sm text-slate-600">
+            Companies available to your account.
+          </p>
+        </div>
+        <button
+          aria-expanded={creationOpen}
+          className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:opacity-60"
+          disabled={companyCreationPending}
+          onClick={creationOpen ? closeCompanyCreation : openCompanyCreation}
+          type="button"
+        >
+          {creationOpen ? 'Close Company form' : 'Create Company'}
+        </button>
+      </div>
+
+      {companyCreationSuccess && (
+        <p
+          aria-live="polite"
+          className="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+          role="status"
+        >
+          {companyCreationSuccess}
+        </p>
+      )}
+
+      {creationOpen && (
+        <section
+          aria-labelledby="create-company-heading"
+          className="mb-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+        >
+          <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2
+                className="text-lg font-semibold text-slate-900"
+                id="create-company-heading"
+              >
+                Create Company
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">
+                Enter the Company details below.
+              </p>
+            </div>
+          </div>
+
+          <form
+            className="space-y-5"
+            noValidate
+            onSubmit={(event) => {
+              void submitCompanyCreation(event)
+            }}
+          >
+            <div className="grid gap-5 md:grid-cols-2">
+              <div>
+                <label
+                  className="block text-sm font-medium text-slate-700"
+                  htmlFor="company-name"
+                >
+                  Company name <span aria-hidden="true">*</span>
+                </label>
+                <input
+                  aria-describedby={
+                    companyCreationFieldErrors.name ? 'company-name-error' : undefined
+                  }
+                  aria-invalid={Boolean(companyCreationFieldErrors.name)}
+                  autoComplete="organization"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                  id="company-name"
+                  onChange={(event) => {
+                    setCompanyName(event.target.value)
+                    clearCompanyCreationFieldError('name')
+                  }}
+                  required
+                  value={companyName}
+                />
+                {companyCreationFieldErrors.name && (
+                  <p
+                    className="mt-1 text-sm text-rose-700"
+                    id="company-name-error"
+                  >
+                    {companyCreationFieldErrors.name}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label
+                  className="block text-sm font-medium text-slate-700"
+                  htmlFor="company-industry"
+                >
+                  Industry <span aria-hidden="true">*</span>
+                </label>
+                <input
+                  aria-describedby={
+                    companyCreationFieldErrors.industry
+                      ? 'company-industry-error'
+                      : undefined
+                  }
+                  aria-invalid={Boolean(companyCreationFieldErrors.industry)}
+                  autoComplete="organization-title"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                  id="company-industry"
+                  onChange={(event) => {
+                    setCompanyIndustry(event.target.value)
+                    clearCompanyCreationFieldError('industry')
+                  }}
+                  required
+                  value={companyIndustry}
+                />
+                {companyCreationFieldErrors.industry && (
+                  <p
+                    className="mt-1 text-sm text-rose-700"
+                    id="company-industry-error"
+                  >
+                    {companyCreationFieldErrors.industry}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label
+                  className="block text-sm font-medium text-slate-700"
+                  htmlFor="company-website"
+                >
+                  Website <span aria-hidden="true">*</span>
+                </label>
+                <input
+                  aria-describedby={
+                    companyCreationFieldErrors.website ? 'company-website-error' : undefined
+                  }
+                  aria-invalid={Boolean(companyCreationFieldErrors.website)}
+                  autoComplete="url"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                  id="company-website"
+                  inputMode="url"
+                  onChange={(event) => {
+                    setCompanyWebsite(event.target.value)
+                    clearCompanyCreationFieldError('website')
+                  }}
+                  required
+                  type="text"
+                  value={companyWebsite}
+                />
+                {companyCreationFieldErrors.website && (
+                  <p
+                    className="mt-1 text-sm text-rose-700"
+                    id="company-website-error"
+                  >
+                    {companyCreationFieldErrors.website}
+                  </p>
+                )}
+              </div>
+
+              {isManager && (
+                <div>
+                  <label
+                    className="block text-sm font-medium text-slate-700"
+                    htmlFor="company-owner-sales-rep"
+                  >
+                    Owner Sales Rep <span aria-hidden="true">*</span>
+                  </label>
+                  <select
+                    aria-describedby={
+                      companyCreationFieldErrors.ownerSalesRepId
+                        ? 'company-owner-sales-rep-error'
+                        : undefined
+                    }
+                    aria-invalid={Boolean(companyCreationFieldErrors.ownerSalesRepId)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-50"
+                    disabled={
+                      companyCreationPending ||
+                      salesRepOptionsLoading ||
+                      !salesRepOptions ||
+                      salesRepOptions.length === 0
+                    }
+                    id="company-owner-sales-rep"
+                    onChange={(event) => {
+                      setOwnerSalesRepId(event.target.value)
+                      clearCompanyCreationFieldError('ownerSalesRepId')
+                    }}
+                    required
+                    value={ownerSalesRepId}
+                  >
+                    <option value="">Select a Sales Rep</option>
+                    {salesRepOptions?.map((salesRep) => (
+                      <option key={salesRep.id} value={salesRep.id}>
+                        {salesRep.name} ({salesRep.email})
+                      </option>
+                    ))}
+                  </select>
+                  {salesRepOptionsLoading && (
+                    <p
+                      aria-live="polite"
+                      className="mt-1 text-sm text-slate-500"
+                      role="status"
+                    >
+                      Loading Sales Rep options…
+                    </p>
+                  )}
+                  {salesRepOptionsError && (
+                    <div
+                      className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800"
+                      role="alert"
+                    >
+                      <span>{salesRepOptionsError}</span>
+                      <button
+                        className="font-semibold underline underline-offset-2 hover:text-rose-700 focus:outline-none focus:ring-4 focus:ring-rose-200"
+                        onClick={retrySalesRepOptions}
+                        type="button"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+                  {!salesRepOptionsLoading && salesRepOptions?.length === 0 && (
+                    <p
+                      aria-live="polite"
+                      className="mt-1 text-sm text-slate-600"
+                      role="status"
+                    >
+                      No Sales Rep accounts are available to assign.
+                    </p>
+                  )}
+                  {companyCreationFieldErrors.ownerSalesRepId && (
+                    <p
+                      className="mt-1 text-sm text-rose-700"
+                      id="company-owner-sales-rep-error"
+                    >
+                      {companyCreationFieldErrors.ownerSalesRepId}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {companyCreationError && (
+              <p
+                className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+                role="alert"
+              >
+                {companyCreationError}
+              </p>
+            )}
+
+            <div className="flex flex-wrap justify-end gap-3">
+              <button
+                className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={companyCreationPending}
+                onClick={closeCompanyCreation}
+                type="button"
+              >
+                Cancel
+              </button>
+              <button
+                className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:bg-blue-400"
+                disabled={
+                  companyCreationPending ||
+                  (isManager &&
+                    (salesRepOptionsLoading ||
+                      !salesRepOptions ||
+                      salesRepOptions.length === 0))
+                }
+                type="submit"
+              >
+                {companyCreationPending ? 'Creating Company…' : 'Create Company'}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {companiesLoading && companies === null && (
+        <div
+          aria-live="polite"
+          className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-sm text-slate-600 shadow-sm"
+          role="status"
+        >
+          Loading Companies…
+        </div>
+      )}
+
+      {companiesLoading && companies !== null && (
+        <p aria-live="polite" className="mb-4 text-sm text-slate-500" role="status">
+          Refreshing Companies…
+        </p>
+      )}
+
+      {companiesError && (
+        <div
+          className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+          role="alert"
+        >
+          <span>{companiesError}</span>
+          <button
+            className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2 hover:text-rose-700 focus:outline-none focus:ring-4 focus:ring-rose-200"
+            onClick={retryCompanies}
+            type="button"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {!companiesLoading && companies?.length === 0 && (
+        <div className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center shadow-sm">
+          <h2 className="text-base font-semibold text-slate-900">No Companies available</h2>
+          <p className="mt-2 text-sm text-slate-600">
+            Companies visible to your account will appear here.
+          </p>
+        </div>
+      )}
+
+      {companies && companies.length > 0 && (
+        <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {companies.map((company) => (
+            <li className="min-w-0" key={company.id}>
+              <article className="h-full rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                <button
+                  aria-label={`View details for ${company.name}`}
+                  className="mb-5 text-left focus:outline-none focus:ring-4 focus:ring-blue-100"
+                  onClick={() => selectCompany(company.id)}
+                  ref={(button) => {
+                    if (button) {
+                      companySelectionButtonRefs.current.set(company.id, button)
+                    } else {
+                      companySelectionButtonRefs.current.delete(company.id)
+                    }
+                  }}
+                  type="button"
+                >
+                  <span className="block break-words text-lg font-semibold text-slate-900">
+                    {company.name}
+                  </span>
+                  <span className="mt-1 block text-xs font-semibold text-blue-700">
+                    View details
+                  </span>
+                </button>
+                <CompanyProperties company={company} />
+              </article>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 interface PastDueAlertPanelProps {
   user: SafeUser
   pastDueAlerts: PastDueAlertsResponse | null
@@ -907,8 +2920,2256 @@ function PastDueAlertPanel({
   )
 }
 
+type DealSortBy = 'value' | 'expectedCloseDate' | 'updatedAt'
+type DealFormMode = 'create' | 'edit' | null
+type DealFormField = 'title' | 'value' | 'expectedCloseDate' | 'companyId' | 'ownerSalesRepId'
+type DealFormFieldErrors = Partial<Record<DealFormField, string>>
+
+type DealDetailState =
+  | { dealId: string; status: 'loading' }
+  | { dealId: string; status: 'loaded'; deal: SafeDeal }
+  | { dealId: string; status: 'error'; message: string }
+
+type DealLifecycleAccessState =
+  | { dealId: string; ownerSalesRepId: string; status: 'checking' }
+  | { dealId: string; ownerSalesRepId: string; status: 'allowed' }
+  | { dealId: string; ownerSalesRepId: string; status: 'denied' }
+  | {
+      dealId: string
+      ownerSalesRepId: string
+      status: 'error'
+      message: string
+    }
+
+const DEAL_STAGE_VALUES: readonly DealRecordStage[] = [
+  ...OPEN_STAGES,
+  'WON',
+  'LOST',
+]
+
+interface DealStageTransition {
+  stage: DealRecordStage
+  reasonRequired: boolean
+}
+
+const DEAL_STAGE_TRANSITIONS: Record<
+  DealRecordStage,
+  readonly DealStageTransition[]
+> = {
+  NEW: [{ stage: 'QUALIFIED', reasonRequired: false }],
+  QUALIFIED: [
+    { stage: 'NEW', reasonRequired: true },
+    { stage: 'PROPOSAL', reasonRequired: false },
+  ],
+  PROPOSAL: [
+    { stage: 'QUALIFIED', reasonRequired: true },
+    { stage: 'NEGOTIATION', reasonRequired: false },
+  ],
+  NEGOTIATION: [
+    { stage: 'PROPOSAL', reasonRequired: true },
+    { stage: 'WON', reasonRequired: false },
+    { stage: 'LOST', reasonRequired: false },
+  ],
+  WON: [],
+  LOST: [],
+}
+
+interface DealsModuleProps {
+  user: SafeUser
+  sessionToken: string | null
+  onSessionExpired: () => void
+}
+
+function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps) {
+  const isManager = user.role === 'MANAGER'
+  const [deals, setDeals] = useState<SafeDealListItem[] | null>(null)
+  const [pagination, setPagination] = useState<DealsPagination | null>(null)
+  const [dealsLoading, setDealsLoading] = useState(true)
+  const [dealsError, setDealsError] = useState('')
+  const [listRetry, setListRetry] = useState(0)
+  const [searchInput, setSearchInput] = useState('')
+  const [appliedSearch, setAppliedSearch] = useState('')
+  const [companyFilter, setCompanyFilter] = useState('')
+  const [stageFilter, setStageFilter] = useState('')
+  const [ownerFilter, setOwnerFilter] = useState('')
+  const [sortBy, setSortBy] = useState<DealSortBy>('updatedAt')
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
+  const [page, setPage] = useState(1)
+  const pageSize = 25
+  const [knownOwnerIds, setKnownOwnerIds] = useState<string[]>([])
+  const [selectedDealId, setSelectedDealId] = useState<string | null>(null)
+  const [selectedDealOwnerId, setSelectedDealOwnerId] = useState<string | null>(null)
+  const [selectedDealCompanyName, setSelectedDealCompanyName] = useState<string | null>(null)
+  const [dealDetail, setDealDetail] = useState<DealDetailState | null>(null)
+  const [dealLifecycleAccess, setDealLifecycleAccess] =
+    useState<DealLifecycleAccessState | null>(null)
+  const [detailRetry, setDetailRetry] = useState(0)
+  const [dealCollaboratorRetry, setDealCollaboratorRetry] = useState(0)
+  const [companyOptions, setCompanyOptions] = useState<CompanyRecord[] | null>(null)
+  const [companyOptionsLoading, setCompanyOptionsLoading] = useState(true)
+  const [companyOptionsError, setCompanyOptionsError] = useState('')
+  const [companyOptionsRetry, setCompanyOptionsRetry] = useState(0)
+  const [salesRepOptions, setSalesRepOptions] = useState<SalesRepOption[] | null>(null)
+  const [salesRepOptionsLoading, setSalesRepOptionsLoading] = useState(isManager)
+  const [salesRepOptionsError, setSalesRepOptionsError] = useState('')
+  const [salesRepOptionsRetry, setSalesRepOptionsRetry] = useState(0)
+  const [dealFormMode, setDealFormMode] = useState<DealFormMode>(null)
+  const [dealTitle, setDealTitle] = useState('')
+  const [dealValue, setDealValue] = useState('')
+  const [dealExpectedCloseDate, setDealExpectedCloseDate] = useState('')
+  const [dealCompanyId, setDealCompanyId] = useState('')
+  const [dealOwnerSalesRepId, setDealOwnerSalesRepId] = useState('')
+  const [dealFormPending, setDealFormPending] = useState(false)
+  const [dealFormError, setDealFormError] = useState('')
+  const [dealFormFieldErrors, setDealFormFieldErrors] =
+    useState<DealFormFieldErrors>({})
+  const [dealSuccess, setDealSuccess] = useState('')
+  const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false)
+  const [deletePending, setDeletePending] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+  const [deleteSuccess, setDeleteSuccess] = useState('')
+  const [selectedTransitionStage, setSelectedTransitionStage] =
+    useState<DealRecordStage | ''>('')
+  const [stageTransitionReason, setStageTransitionReason] = useState('')
+  const [lifecyclePendingAction, setLifecyclePendingAction] =
+    useState<'transition' | 'reopen' | null>(null)
+  const [lifecycleError, setLifecycleError] = useState('')
+  const [lifecycleSuccess, setLifecycleSuccess] = useState('')
+  const dealsHeadingRef = useRef<HTMLHeadingElement | null>(null)
+  const dealDetailsHeadingRef = useRef<HTMLHeadingElement | null>(null)
+  const dealTitleInputRef = useRef<HTMLInputElement | null>(null)
+  const createDealButtonRef = useRef<HTMLButtonElement | null>(null)
+  const editDealButtonRef = useRef<HTMLButtonElement | null>(null)
+  const deleteDealButtonRef = useRef<HTMLButtonElement | null>(null)
+  const deleteConfirmButtonRef = useRef<HTMLButtonElement | null>(null)
+  const stageTransitionSelectRef = useRef<HTMLSelectElement | null>(null)
+  const stageTransitionConfirmButtonRef = useRef<HTMLButtonElement | null>(null)
+  const reopenDealButtonRef = useRef<HTMLButtonElement | null>(null)
+  const restoreLifecycleFocusRef = useRef(false)
+  const dealListButtonRefs = useRef(new Map<string, HTMLButtonElement>())
+  const restoreDealListIdRef = useRef<string | null>(null)
+  const restoreDealsListHeadingRef = useRef(false)
+  const restoreDealFormFocusRef = useRef(false)
+  const dealDetailControllerRef = useRef<AbortController | null>(null)
+  const dealFormControllerRef = useRef<AbortController | null>(null)
+  const dealDeleteControllerRef = useRef<AbortController | null>(null)
+  const dealLifecycleControllerRef = useRef<AbortController | null>(null)
+  const dealCollaboratorControllerRef = useRef<AbortController | null>(null)
+  const selectedDealIdRef = useRef(selectedDealId)
+  selectedDealIdRef.current = selectedDealId
+
+  const availableDealCompanies =
+    companyOptions?.filter(
+      (company) =>
+        company.archivedAt === null &&
+        (isManager || company.ownerSalesRepId === user.id),
+    ) ?? []
+  const query = new URLSearchParams({
+    page: String(page),
+    pageSize: String(pageSize),
+    sortBy,
+    sortOrder,
+  })
+  if (appliedSearch) query.set('search', appliedSearch)
+  if (companyFilter) query.set('companyId', companyFilter)
+  if (stageFilter) query.set('stage', stageFilter)
+  if (ownerFilter) query.set('ownerSalesRepId', ownerFilter)
+  const queryString = query.toString()
+
+  useEffect(() => {
+    return () => {
+      dealDetailControllerRef.current?.abort()
+      dealFormControllerRef.current?.abort()
+      dealDeleteControllerRef.current?.abort()
+      dealLifecycleControllerRef.current?.abort()
+      dealCollaboratorControllerRef.current?.abort()
+    }
+  }, [selectedDealId])
+
+  useEffect(() => {
+    if (selectedDealId) {
+      dealDetailsHeadingRef.current?.focus()
+      return
+    }
+    if (restoreDealsListHeadingRef.current) {
+      restoreDealsListHeadingRef.current = false
+      dealsHeadingRef.current?.focus()
+      return
+    }
+    const dealId = restoreDealListIdRef.current
+    if (dealId) {
+      restoreDealListIdRef.current = null
+      dealListButtonRefs.current.get(dealId)?.focus()
+    }
+  }, [selectedDealId])
+
+  useEffect(() => {
+    if (dealFormMode) {
+      dealTitleInputRef.current?.focus()
+    } else if (restoreDealFormFocusRef.current) {
+      restoreDealFormFocusRef.current = false
+      if (selectedDealIdRef.current) {
+        editDealButtonRef.current?.focus()
+      } else {
+        createDealButtonRef.current?.focus()
+      }
+    }
+  }, [dealFormMode])
+
+  useEffect(() => {
+    if (deleteConfirmationOpen) {
+      deleteConfirmButtonRef.current?.focus()
+    }
+  }, [deleteConfirmationOpen])
+
+  useEffect(() => {
+    if (
+      selectedTransitionStage === 'WON' ||
+      selectedTransitionStage === 'LOST'
+    ) {
+      stageTransitionConfirmButtonRef.current?.focus()
+    } else if (restoreLifecycleFocusRef.current) {
+      restoreLifecycleFocusRef.current = false
+      if (stageTransitionSelectRef.current) {
+        stageTransitionSelectRef.current.focus()
+      } else if (reopenDealButtonRef.current) {
+        reopenDealButtonRef.current.focus()
+      } else {
+        dealDetailsHeadingRef.current?.focus()
+      }
+    }
+  }, [selectedTransitionStage, lifecyclePendingAction, dealDetail])
+
+  useEffect(() => {
+    if (!sessionToken) {
+      setCompanyOptionsLoading(false)
+      setCompanyOptionsError('Your session is unavailable. Sign in again to continue.')
+      return
+    }
+
+    let active = true
+    const controller = new AbortController()
+    setCompanyOptionsLoading(true)
+    setCompanyOptionsError('')
+    void (async () => {
+      try {
+        const payload = await requestJson('/companies', {
+          token: sessionToken,
+          signal: controller.signal,
+        })
+        if (!isCompaniesResponse(payload)) {
+          throw new Error('The server returned an unexpected Companies response.')
+        }
+        if (active) setCompanyOptions(payload.companies)
+      } catch (error) {
+        if (!active || controller.signal.aborted) return
+        if (error instanceof ApiError && error.status === 401) {
+          onSessionExpired()
+          return
+        }
+        setCompanyOptionsError(
+          getDealRequestErrorMessage(
+            error,
+            'Unable to load Companies. Check your connection and try again.',
+          ),
+        )
+      } finally {
+        if (active) setCompanyOptionsLoading(false)
+      }
+    })()
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [sessionToken, companyOptionsRetry, onSessionExpired])
+
+  useEffect(() => {
+    if (!isManager) {
+      setSalesRepOptions(null)
+      setSalesRepOptionsLoading(false)
+      setSalesRepOptionsError('')
+      return
+    }
+    if (!sessionToken) {
+      setSalesRepOptionsLoading(false)
+      setSalesRepOptionsError('Your session is unavailable. Sign in again to continue.')
+      return
+    }
+
+    let active = true
+    const controller = new AbortController()
+    setSalesRepOptionsLoading(true)
+    setSalesRepOptionsError('')
+    void (async () => {
+      try {
+        const payload = await requestJson('/users/sales-reps', {
+          token: sessionToken,
+          signal: controller.signal,
+        })
+        if (!isSalesRepOptionsResponse(payload)) {
+          throw new Error('The server returned an unexpected Sales Rep options response.')
+        }
+        if (active) setSalesRepOptions(payload.users)
+      } catch (error) {
+        if (!active || controller.signal.aborted) return
+        if (error instanceof ApiError && error.status === 401) {
+          onSessionExpired()
+          return
+        }
+        setSalesRepOptionsError(
+          getDealRequestErrorMessage(
+            error,
+            'Unable to load Sales Rep options. Check your connection and try again.',
+          ),
+        )
+      } finally {
+        if (active) setSalesRepOptionsLoading(false)
+      }
+    })()
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [isManager, sessionToken, salesRepOptionsRetry, onSessionExpired])
+
+  useEffect(() => {
+    if (!sessionToken) {
+      setDealsLoading(false)
+      setDealsError('Your session is unavailable. Sign in again to continue.')
+      return
+    }
+
+    let active = true
+    const controller = new AbortController()
+    setDealsLoading(true)
+    setDealsError('')
+    void (async () => {
+      try {
+        const payload = await requestJson(`/deals?${queryString}`, {
+          token: sessionToken,
+          signal: controller.signal,
+        })
+        if (!isDealsResponse(payload)) {
+          throw new Error('The server returned an unexpected Deals response.')
+        }
+        if (active && !controller.signal.aborted) {
+          setDeals(payload.deals)
+          setPagination(payload.pagination)
+          setKnownOwnerIds((current) =>
+            Array.from(
+              new Set([
+                ...current,
+                ...payload.deals.map((deal) => deal.ownerSalesRepId),
+              ]),
+            ),
+          )
+        }
+      } catch (error) {
+        if (!active || controller.signal.aborted) return
+        if (error instanceof ApiError && error.status === 401) {
+          onSessionExpired()
+          return
+        }
+        setDealsError(
+          getDealRequestErrorMessage(
+            error,
+            'Unable to load Deals. Check your connection and try again.',
+          ),
+        )
+      } finally {
+        if (active) setDealsLoading(false)
+      }
+    })()
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [sessionToken, queryString, listRetry, onSessionExpired])
+
+  useEffect(() => {
+    if (!selectedDealId) return
+
+    const dealId = selectedDealId
+    let active = true
+    const controller = new AbortController()
+    dealDetailControllerRef.current = controller
+    setDealDetail({ dealId, status: 'loading' })
+    if (!sessionToken) {
+      setDealDetail({
+        dealId,
+        status: 'error',
+        message: 'Your session is unavailable. Sign in again to continue.',
+      })
+      return () => {
+        active = false
+        controller.abort()
+      }
+    }
+
+    void (async () => {
+      try {
+        const payload = await requestJson(
+          `/deals/${encodeURIComponent(dealId)}`,
+          { token: sessionToken, signal: controller.signal },
+        )
+        if (!isDealResponse(payload) || payload.deal.id !== dealId) {
+          throw new Error('The server returned an unexpected Deal response.')
+        }
+        if (active && !controller.signal.aborted) {
+          setDealDetail({ dealId, status: 'loaded', deal: payload.deal })
+          setSelectedDealOwnerId(payload.deal.ownerSalesRepId)
+        }
+      } catch (error) {
+        if (!active || controller.signal.aborted) return
+        if (error instanceof ApiError && error.status === 401) {
+          onSessionExpired()
+          return
+        }
+        setDealDetail({
+          dealId,
+          status: 'error',
+          message: getDealRequestErrorMessage(
+            error,
+            'Unable to load Deal details. Check your connection and try again.',
+          ),
+        })
+      } finally {
+        if (dealDetailControllerRef.current === controller) {
+          dealDetailControllerRef.current = null
+        }
+      }
+    })()
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [sessionToken, selectedDealId, detailRetry, onSessionExpired])
+
+  useEffect(() => {
+    if (!selectedDealId) {
+      setDealLifecycleAccess(null)
+      return
+    }
+
+    const dealId = selectedDealId
+    const ownerSalesRepId = selectedDealOwnerId
+    if (!ownerSalesRepId) {
+      setDealLifecycleAccess({
+        dealId,
+        ownerSalesRepId: '',
+        status: 'error',
+        message: 'Unable to verify the Deal owner and stage permissions.',
+      })
+      return
+    }
+    const isOwner =
+      ownerSalesRepId.toLowerCase() === user.id.toLowerCase()
+    if (isManager || isOwner) {
+      setDealLifecycleAccess({
+        dealId,
+        ownerSalesRepId,
+        status: 'allowed',
+      })
+      return
+    }
+    if (!sessionToken) {
+      setDealLifecycleAccess({
+        dealId,
+        ownerSalesRepId,
+        status: 'error',
+        message: 'Your session is unavailable. Sign in again to continue.',
+      })
+      return
+    }
+
+    let active = true
+    const controller = new AbortController()
+    dealCollaboratorControllerRef.current = controller
+    setDealLifecycleAccess({ dealId, ownerSalesRepId, status: 'checking' })
+    void (async () => {
+      try {
+        const payload = await requestJson(
+          `/deals/${encodeURIComponent(dealId)}/collaborators`,
+          { token: sessionToken, signal: controller.signal },
+        )
+        if (!isDealCollaboratorsResponse(payload)) {
+          throw new Error(
+            'The server returned an unexpected Deal collaborators response.',
+          )
+        }
+        if (active && !controller.signal.aborted) {
+          const canEdit = payload.collaborators.some(
+            (collaborator) =>
+              collaborator.salesRepId.toLowerCase() === user.id.toLowerCase() &&
+              collaborator.permission === 'EDIT',
+          )
+          setDealLifecycleAccess({
+            dealId,
+            ownerSalesRepId,
+            status: canEdit ? 'allowed' : 'denied',
+          })
+        }
+      } catch (error) {
+        if (!active || controller.signal.aborted) return
+        if (error instanceof ApiError && error.status === 401) {
+          setDealLifecycleAccess({
+            dealId,
+            ownerSalesRepId,
+            status: 'error',
+            message: 'Your session has expired. Sign in again to continue.',
+          })
+          onSessionExpired()
+          return
+        }
+        let message = getDealRequestErrorMessage(
+          error,
+          'Unable to verify Deal permissions. Check your connection and try again.',
+        )
+        if (error instanceof ApiError && error.status === 403) {
+          message = 'You do not have permission to view this Deal’s collaborators.'
+        } else if (error instanceof ApiError && error.status === 404) {
+          message = 'This Deal is no longer available for permission checks.'
+        }
+        setDealLifecycleAccess({
+          dealId,
+          ownerSalesRepId,
+          status: 'error',
+          message,
+        })
+      } finally {
+        if (dealCollaboratorControllerRef.current === controller) {
+          dealCollaboratorControllerRef.current = null
+        }
+      }
+    })()
+    return () => {
+      active = false
+      controller.abort()
+      if (dealCollaboratorControllerRef.current === controller) {
+        dealCollaboratorControllerRef.current = null
+      }
+    }
+  }, [
+    selectedDealId,
+    selectedDealOwnerId,
+    isManager,
+    user.id,
+    sessionToken,
+    dealCollaboratorRetry,
+    onSessionExpired,
+  ])
+
+  function openCreateDeal() {
+    setDealTitle('')
+    setDealValue('')
+    setDealExpectedCloseDate('')
+    setDealCompanyId('')
+    setDealOwnerSalesRepId('')
+    setDealFormError('')
+    setDealFormFieldErrors({})
+    setDealSuccess('')
+    setDealFormMode('create')
+  }
+
+  function openEditDeal(deal: SafeDeal) {
+    setDealTitle(deal.title)
+    setDealValue(deal.value)
+    setDealExpectedCloseDate(getDealDateInputValue(deal.expectedCloseDate))
+    setDealCompanyId(deal.companyId)
+    setDealOwnerSalesRepId(deal.ownerSalesRepId)
+    setDealFormError('')
+    setDealFormFieldErrors({})
+    setDealSuccess('')
+    setDealFormMode('edit')
+  }
+
+  function closeDealForm() {
+    if (dealFormPending) return
+    restoreDealFormFocusRef.current = true
+    setDealFormMode(null)
+    setDealFormError('')
+    setDealFormFieldErrors({})
+  }
+
+  function clearDealFormFieldError(field: DealFormField) {
+    setDealFormFieldErrors((current) => {
+      if (!current[field]) return current
+      const next = { ...current }
+      delete next[field]
+      return next
+    })
+    setDealFormError('')
+  }
+
+  async function submitDealForm(
+    event: FormEvent<HTMLFormElement>,
+    editingDeal?: SafeDeal,
+  ) {
+    event.preventDefault()
+    const mode = dealFormMode
+    if (!mode || dealFormPending) return
+
+    const normalizedTitle = dealTitle.trim()
+    const normalizedValue = dealValue.trim()
+    const expectedCloseDateIso = toUtcDealDateTime(dealExpectedCloseDate)
+    const fieldErrors: DealFormFieldErrors = {}
+    const keepsCurrentValue =
+      mode === 'edit' && editingDeal?.value === normalizedValue
+    if (!normalizedTitle) fieldErrors.title = 'Enter a Deal title.'
+    if (!/^-?\d+(?:\.\d+)?$/.test(normalizedValue) && !keepsCurrentValue) {
+      fieldErrors.value = 'Enter a valid decimal value.'
+    }
+    if (!expectedCloseDateIso) {
+      fieldErrors.expectedCloseDate = 'Select a valid expected close date.'
+    }
+    const keepsCurrentCompany =
+      mode === 'edit' && editingDeal?.companyId === dealCompanyId
+    const isEligibleCompany = availableDealCompanies.some(
+      (company) => company.id === dealCompanyId,
+    )
+    if (!dealCompanyId || (!keepsCurrentCompany && !isEligibleCompany)) {
+      fieldErrors.companyId = 'Select an available active Company.'
+    }
+    const keepsCurrentOwner =
+      mode === 'edit' && editingDeal?.ownerSalesRepId === dealOwnerSalesRepId
+    if (
+      isManager &&
+      !keepsCurrentOwner &&
+      (!dealOwnerSalesRepId ||
+        !salesRepOptions?.some((salesRep) => salesRep.id === dealOwnerSalesRepId))
+    ) {
+      fieldErrors.ownerSalesRepId = 'Select an available Sales Rep.'
+    }
+
+    if (Object.keys(fieldErrors).length > 0) {
+      setDealFormFieldErrors(fieldErrors)
+      setDealFormError('Please correct the highlighted fields.')
+      return
+    }
+    if (!expectedCloseDateIso) return
+    if (!sessionToken) {
+      onSessionExpired()
+      return
+    }
+
+    const body: {
+      title?: string
+      value?: string
+      expectedCloseDate?: string
+      companyId?: string
+      ownerSalesRepId?: string
+    } = {}
+    if (mode === 'create') {
+      body.title = normalizedTitle
+      body.value = normalizedValue
+      body.expectedCloseDate = expectedCloseDateIso
+      body.companyId = dealCompanyId
+      if (isManager) body.ownerSalesRepId = dealOwnerSalesRepId
+    } else if (editingDeal) {
+      if (normalizedTitle !== editingDeal.title) body.title = normalizedTitle
+      if (normalizedValue !== editingDeal.value) body.value = normalizedValue
+      if (
+        dealExpectedCloseDate !==
+        getDealDateInputValue(editingDeal.expectedCloseDate)
+      ) {
+        body.expectedCloseDate = expectedCloseDateIso
+      }
+      if (dealCompanyId !== editingDeal.companyId) body.companyId = dealCompanyId
+      if (
+        isManager &&
+        dealOwnerSalesRepId !== editingDeal.ownerSalesRepId
+      ) {
+        body.ownerSalesRepId = dealOwnerSalesRepId
+      }
+    }
+    if (Object.keys(body).length === 0) {
+      setDealFormError('Make a change before saving this Deal.')
+      return
+    }
+
+    const expectedSelectedId = mode === 'edit' ? editingDeal?.id ?? null : null
+    const controller = new AbortController()
+    dealFormControllerRef.current = controller
+    setDealFormPending(true)
+    setDealFormError('')
+    setDealFormFieldErrors({})
+    try {
+      const payload = await requestJson(
+        mode === 'create'
+          ? '/deals'
+          : `/deals/${encodeURIComponent(editingDeal?.id ?? '')}`,
+        {
+          method: mode === 'create' ? 'POST' : 'PATCH',
+          token: sessionToken,
+          body,
+          signal: controller.signal,
+        },
+      )
+      if (!isDealResponse(payload)) {
+        throw new Error('The server returned an unexpected Deal response.')
+      }
+      if (mode === 'edit' && payload.deal.id !== editingDeal?.id) {
+        throw new Error('The server returned a different Deal than the one updated.')
+      }
+      if (
+        controller.signal.aborted ||
+        selectedDealIdRef.current !== expectedSelectedId
+      ) {
+        return
+      }
+
+      const savedDeal = payload.deal
+      const companyName =
+        availableDealCompanies.find((company) => company.id === savedDeal.companyId)
+          ?.name ??
+        companyOptions?.find((company) => company.id === savedDeal.companyId)?.name ??
+        selectedDealCompanyName
+      if (mode === 'create') {
+        setDealSuccess(`${savedDeal.title} was created successfully.`)
+      } else {
+        setDealDetail({ dealId: savedDeal.id, status: 'loaded', deal: savedDeal })
+        setSelectedDealOwnerId(savedDeal.ownerSalesRepId)
+        setSelectedDealCompanyName(companyName)
+        setDealSuccess(`${savedDeal.title} was updated successfully.`)
+      }
+      restoreDealFormFocusRef.current = true
+      setDealFormMode(null)
+      setListRetry((attempt) => attempt + 1)
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        selectedDealIdRef.current !== expectedSelectedId
+      ) {
+        return
+      }
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+        return
+      }
+      if (error instanceof ApiError) {
+        const serverFieldErrors: DealFormFieldErrors = {}
+        for (const detail of error.details) {
+          switch (detail.field) {
+            case 'title':
+              serverFieldErrors.title = detail.message
+              break
+            case 'value':
+              serverFieldErrors.value = detail.message
+              break
+            case 'expectedCloseDate':
+              serverFieldErrors.expectedCloseDate = detail.message
+              break
+            case 'companyId':
+              serverFieldErrors.companyId = detail.message
+              break
+            case 'ownerSalesRepId':
+              serverFieldErrors.ownerSalesRepId = detail.message
+              break
+          }
+        }
+        setDealFormFieldErrors(serverFieldErrors)
+      }
+      setDealFormError(
+        getDealRequestErrorMessage(
+          error,
+          mode === 'create'
+            ? 'Unable to create the Deal. Check your connection and try again.'
+            : 'Unable to update the Deal. Check your connection and try again.',
+        ),
+      )
+    } finally {
+      if (
+        !controller.signal.aborted &&
+        selectedDealIdRef.current === expectedSelectedId &&
+        dealFormControllerRef.current === controller
+      ) {
+        dealFormControllerRef.current = null
+        setDealFormPending(false)
+      }
+    }
+  }
+
+  function selectDeal(deal: SafeDealListItem) {
+    restoreDealListIdRef.current = null
+    dealCollaboratorControllerRef.current?.abort()
+    dealCollaboratorControllerRef.current = null
+    setDealLifecycleAccess(null)
+    setSelectedDealOwnerId(deal.ownerSalesRepId)
+    setSelectedDealCompanyName(deal.companyName)
+    setDealDetail({ dealId: deal.id, status: 'loading' })
+    setSelectedTransitionStage('')
+    setStageTransitionReason('')
+    setLifecycleError('')
+    setLifecycleSuccess('')
+    setSelectedDealId(deal.id)
+  }
+
+  function returnToDealsList() {
+    if (dealFormPending || deletePending || lifecyclePendingAction) return
+    dealDetailControllerRef.current?.abort()
+    dealDetailControllerRef.current = null
+    dealFormControllerRef.current?.abort()
+    dealFormControllerRef.current = null
+    dealLifecycleControllerRef.current?.abort()
+    dealLifecycleControllerRef.current = null
+    dealCollaboratorControllerRef.current?.abort()
+    dealCollaboratorControllerRef.current = null
+    restoreDealListIdRef.current = selectedDealId
+    setSelectedDealId(null)
+    setSelectedDealOwnerId(null)
+    setSelectedDealCompanyName(null)
+    setDealDetail(null)
+    setDealLifecycleAccess(null)
+    setDealFormMode(null)
+    setDeleteConfirmationOpen(false)
+    setSelectedTransitionStage('')
+    setStageTransitionReason('')
+    setLifecycleError('')
+    setLifecycleSuccess('')
+  }
+
+  function retryDeals() {
+    setDealsError('')
+    setListRetry((attempt) => attempt + 1)
+  }
+
+  function retryDealDetails() {
+    if (!selectedDealId) return
+    setDealDetail({ dealId: selectedDealId, status: 'loading' })
+    setDetailRetry((attempt) => attempt + 1)
+  }
+
+  function retryDealLifecycleAccess(deal: SafeDeal) {
+    setDealLifecycleAccess({
+      dealId: deal.id,
+      ownerSalesRepId: deal.ownerSalesRepId,
+      status: 'checking',
+    })
+    setDealCollaboratorRetry((attempt) => attempt + 1)
+  }
+
+  function retryCompanyOptions() {
+    setCompanyOptionsError('')
+    setCompanyOptionsRetry((attempt) => attempt + 1)
+  }
+
+  function retrySalesRepOptions() {
+    setSalesRepOptionsError('')
+    setSalesRepOptionsRetry((attempt) => attempt + 1)
+  }
+
+  function openDeleteConfirmation() {
+    setDeleteError('')
+    setDeleteSuccess('')
+    setDeleteConfirmationOpen(true)
+  }
+
+  function closeDeleteConfirmation() {
+    if (deletePending) return
+    setDeleteConfirmationOpen(false)
+    setDeleteError('')
+    deleteDealButtonRef.current?.focus()
+  }
+
+  async function deleteDeal(deal: SafeDeal) {
+    if (deletePending) return
+    if (!isManager && deal.ownerSalesRepId !== user.id) return
+    if (!sessionToken) {
+      onSessionExpired()
+      return
+    }
+    const controller = new AbortController()
+    dealDeleteControllerRef.current = controller
+    setDeletePending(true)
+    setDeleteError('')
+    try {
+      await requestJson(`/deals/${encodeURIComponent(deal.id)}`, {
+        method: 'DELETE',
+        token: sessionToken,
+        signal: controller.signal,
+      })
+      if (
+        controller.signal.aborted ||
+        selectedDealIdRef.current !== deal.id
+      ) {
+        return
+      }
+      setDeleteSuccess(`${deal.title} was deleted successfully.`)
+      setDeleteConfirmationOpen(false)
+      setSelectedDealId(null)
+      setSelectedDealOwnerId(null)
+      setSelectedDealCompanyName(null)
+      setDealDetail(null)
+      setDealLifecycleAccess(null)
+      restoreDealsListHeadingRef.current = true
+      setListRetry((attempt) => attempt + 1)
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        selectedDealIdRef.current !== deal.id
+      ) {
+        return
+      }
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+        return
+      }
+      setDeleteError(
+        getDealRequestErrorMessage(
+          error,
+          'Unable to delete the Deal. Check your connection and try again.',
+        ),
+      )
+    } finally {
+      if (
+        !controller.signal.aborted &&
+        selectedDealIdRef.current === deal.id &&
+        dealDeleteControllerRef.current === controller
+      ) {
+        dealDeleteControllerRef.current = null
+        setDeletePending(false)
+      }
+    }
+  }
+
+  function hasLifecyclePermission(deal: SafeDeal): boolean {
+    return (
+      isManager ||
+      deal.ownerSalesRepId.toLowerCase() === user.id.toLowerCase() ||
+      (dealLifecycleAccess?.dealId === deal.id &&
+        dealLifecycleAccess.ownerSalesRepId.toLowerCase() ===
+          deal.ownerSalesRepId.toLowerCase() &&
+        dealLifecycleAccess.status === 'allowed')
+    )
+  }
+
+  async function submitDealStageTransition(deal: SafeDeal) {
+    if (
+      lifecyclePendingAction ||
+      dealLifecycleControllerRef.current ||
+      !selectedTransitionStage
+    ) {
+      return
+    }
+    if (!hasLifecyclePermission(deal)) {
+      setLifecycleError('You do not have permission to change this Deal\'s stage.')
+      return
+    }
+    const transition = DEAL_STAGE_TRANSITIONS[deal.stage].find(
+      (option) => option.stage === selectedTransitionStage,
+    )
+    if (!transition) {
+      setLifecycleError('That stage transition is not available.')
+      return
+    }
+    const reason = stageTransitionReason.trim()
+    if (transition.reasonRequired && !reason) {
+      setLifecycleError('Enter a reason for moving the Deal to an earlier stage.')
+      return
+    }
+    if (!sessionToken) {
+      onSessionExpired()
+      return
+    }
+
+    const stage = transition.stage
+    const controller = new AbortController()
+    dealLifecycleControllerRef.current = controller
+    setLifecyclePendingAction('transition')
+    setLifecycleError('')
+    try {
+      const body = transition.reasonRequired ? { stage, reason } : { stage }
+      const payload = await requestJson(
+        `/deals/${encodeURIComponent(deal.id)}/stage`,
+        {
+          method: 'PATCH',
+          token: sessionToken,
+          body,
+          signal: controller.signal,
+        },
+      )
+      if (
+        !isDealResponse(payload) ||
+        payload.deal.id !== deal.id ||
+        payload.deal.stage !== stage
+      ) {
+        throw new Error('The server returned an unexpected Deal stage response.')
+      }
+      if (
+        controller.signal.aborted ||
+        selectedDealIdRef.current !== deal.id
+      ) {
+        return
+      }
+
+      setDealDetail({ dealId: deal.id, status: 'loaded', deal: payload.deal })
+      setLifecycleSuccess(`${deal.title} moved to ${payload.deal.stage}.`)
+      setSelectedTransitionStage('')
+      setStageTransitionReason('')
+      setLifecycleError('')
+      restoreLifecycleFocusRef.current = true
+      setListRetry((attempt) => attempt + 1)
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        selectedDealIdRef.current !== deal.id
+      ) {
+        return
+      }
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+        return
+      }
+      if (error instanceof ApiError && error.status === 403) {
+        setLifecycleError('You do not have permission to change this Deal\'s stage.')
+        return
+      }
+      if (error instanceof ApiError && error.status === 404) {
+        setLifecycleError('This Deal is no longer available.')
+        return
+      }
+      if (error instanceof ApiError && error.status === 409) {
+        setLifecycleError('This Deal\'s stage has changed. Refresh the Deal and try again.')
+        return
+      }
+      setLifecycleError(
+        getDealRequestErrorMessage(
+          error,
+          'Unable to change the Deal stage. Check your connection and try again.',
+        ),
+      )
+    } finally {
+      if (
+        !controller.signal.aborted &&
+        selectedDealIdRef.current === deal.id &&
+        dealLifecycleControllerRef.current === controller
+      ) {
+        dealLifecycleControllerRef.current = null
+        setLifecyclePendingAction(null)
+      }
+    }
+  }
+
+  async function reopenClosedDeal(deal: SafeDeal) {
+    if (lifecyclePendingAction || dealLifecycleControllerRef.current || !isManager) {
+      return
+    }
+    if (deal.stage !== 'WON' && deal.stage !== 'LOST') return
+    const originalStage = deal.stageBeforeClosure
+    if (!originalStage || !isDealStage(originalStage)) {
+      setLifecycleError(
+        'This closed Deal does not have a valid stage to restore. Refresh the Deal details.',
+      )
+      return
+    }
+    if (!sessionToken) {
+      onSessionExpired()
+      return
+    }
+
+    const controller = new AbortController()
+    dealLifecycleControllerRef.current = controller
+    setLifecyclePendingAction('reopen')
+    setLifecycleError('')
+    try {
+      const payload = await requestJson(
+        `/deals/${encodeURIComponent(deal.id)}/reopen`,
+        {
+          method: 'POST',
+          token: sessionToken,
+          body: {},
+          signal: controller.signal,
+        },
+      )
+      if (
+        !isDealResponse(payload) ||
+        payload.deal.id !== deal.id ||
+        payload.deal.stage !== originalStage ||
+        payload.deal.stageBeforeClosure !== null
+      ) {
+        throw new Error('The server returned an unexpected reopened Deal response.')
+      }
+      if (
+        controller.signal.aborted ||
+        selectedDealIdRef.current !== deal.id
+      ) {
+        return
+      }
+
+      setDealDetail({ dealId: deal.id, status: 'loaded', deal: payload.deal })
+      setLifecycleSuccess(`${deal.title} was reopened at ${payload.deal.stage}.`)
+      setLifecycleError('')
+      setSelectedTransitionStage('')
+      setStageTransitionReason('')
+      restoreLifecycleFocusRef.current = true
+      setListRetry((attempt) => attempt + 1)
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        selectedDealIdRef.current !== deal.id
+      ) {
+        return
+      }
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+        return
+      }
+      if (error instanceof ApiError && error.status === 403) {
+        setLifecycleError('Only Managers can reopen closed Deals.')
+        return
+      }
+      if (error instanceof ApiError && error.status === 404) {
+        setLifecycleError('This Deal is no longer available.')
+        return
+      }
+      if (error instanceof ApiError && error.status === 409) {
+        setLifecycleError('This Deal has changed. Refresh the details and try again.')
+        return
+      }
+      setLifecycleError(
+        getDealRequestErrorMessage(
+          error,
+          'Unable to reopen the Deal. Check your connection and try again.',
+        ),
+      )
+    } finally {
+      if (
+        !controller.signal.aborted &&
+        selectedDealIdRef.current === deal.id &&
+        dealLifecycleControllerRef.current === controller
+      ) {
+        dealLifecycleControllerRef.current = null
+        setLifecyclePendingAction(null)
+      }
+    }
+  }
+
+  function renderDealForm(editingDeal?: SafeDeal) {
+    if (!dealFormMode) return null
+    const isEditing = dealFormMode === 'edit'
+    const currentCompanyName =
+      selectedDealCompanyName ??
+      companyOptions?.find((company) => company.id === editingDeal?.companyId)?.name ??
+      `Company ${editingDeal?.companyId ?? ''}`
+    const hasCurrentCompanyOption =
+      Boolean(editingDeal) &&
+      !availableDealCompanies.some((company) => company.id === editingDeal?.companyId)
+
+    return (
+      <section
+        aria-labelledby="deal-form-heading"
+        className="mb-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+      >
+        <h2 className="text-lg font-semibold text-slate-900" id="deal-form-heading">
+          {isEditing ? 'Edit Deal' : 'Create Deal'}
+        </h2>
+        <form
+          className="mt-5 space-y-5"
+          noValidate
+          onSubmit={(event) => {
+            void submitDealForm(event, editingDeal)
+          }}
+        >
+          <div className="grid gap-5 md:grid-cols-2">
+            <div>
+              <label
+                className="block text-sm font-medium text-slate-700"
+                htmlFor="deal-title"
+              >
+                Deal title <span aria-hidden="true">*</span>
+              </label>
+              <input
+                aria-describedby={dealFormFieldErrors.title ? 'deal-title-error' : undefined}
+                aria-invalid={Boolean(dealFormFieldErrors.title)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                id="deal-title"
+                onChange={(event) => {
+                  setDealTitle(event.target.value)
+                  clearDealFormFieldError('title')
+                }}
+                ref={dealTitleInputRef}
+                required
+                value={dealTitle}
+              />
+              {dealFormFieldErrors.title && (
+                <p className="mt-1 text-sm text-rose-700" id="deal-title-error">
+                  {dealFormFieldErrors.title}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label
+                className="block text-sm font-medium text-slate-700"
+                htmlFor="deal-value"
+              >
+                Value <span aria-hidden="true">*</span>
+              </label>
+              <input
+                aria-describedby={dealFormFieldErrors.value ? 'deal-value-error' : undefined}
+                aria-invalid={Boolean(dealFormFieldErrors.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                id="deal-value"
+                inputMode="decimal"
+                onChange={(event) => {
+                  setDealValue(event.target.value)
+                  clearDealFormFieldError('value')
+                }}
+                required
+                type="text"
+                value={dealValue}
+              />
+              {dealFormFieldErrors.value && (
+                <p className="mt-1 text-sm text-rose-700" id="deal-value-error">
+                  {dealFormFieldErrors.value}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label
+                className="block text-sm font-medium text-slate-700"
+                htmlFor="deal-expected-close-date"
+              >
+                Expected close date <span aria-hidden="true">*</span>
+              </label>
+              <input
+                aria-describedby={
+                  dealFormFieldErrors.expectedCloseDate
+                    ? 'deal-expected-close-date-error'
+                    : undefined
+                }
+                aria-invalid={Boolean(dealFormFieldErrors.expectedCloseDate)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                id="deal-expected-close-date"
+                onChange={(event) => {
+                  setDealExpectedCloseDate(event.target.value)
+                  clearDealFormFieldError('expectedCloseDate')
+                }}
+                required
+                type="date"
+                value={dealExpectedCloseDate}
+              />
+              {dealFormFieldErrors.expectedCloseDate && (
+                <p
+                  className="mt-1 text-sm text-rose-700"
+                  id="deal-expected-close-date-error"
+                >
+                  {dealFormFieldErrors.expectedCloseDate}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label
+                className="block text-sm font-medium text-slate-700"
+                htmlFor="deal-company"
+              >
+                Company <span aria-hidden="true">*</span>
+              </label>
+              <select
+                aria-describedby={
+                  dealFormFieldErrors.companyId ? 'deal-company-error' : undefined
+                }
+                aria-invalid={Boolean(dealFormFieldErrors.companyId)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-50"
+                disabled={dealFormPending || companyOptionsLoading || !companyOptions}
+                id="deal-company"
+                onChange={(event) => {
+                  setDealCompanyId(event.target.value)
+                  clearDealFormFieldError('companyId')
+                }}
+                required
+                value={dealCompanyId}
+              >
+                {!isEditing && <option value="">Select an active Company</option>}
+                {hasCurrentCompanyOption && editingDeal && (
+                  <option value={editingDeal.companyId}>{currentCompanyName}</option>
+                )}
+                {availableDealCompanies.map((company) => (
+                  <option key={company.id} value={company.id}>
+                    {company.name}
+                  </option>
+                ))}
+              </select>
+              {dealFormFieldErrors.companyId && (
+                <p className="mt-1 text-sm text-rose-700" id="deal-company-error">
+                  {dealFormFieldErrors.companyId}
+                </p>
+              )}
+              {companyOptionsLoading && (
+                <p aria-live="polite" className="mt-1 text-sm text-slate-500" role="status">
+                  Loading Company options…
+                </p>
+              )}
+              {companyOptionsError && (
+                <div
+                  className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800"
+                  role="alert"
+                >
+                  <span>{companyOptionsError}</span>
+                  <button
+                    className="font-semibold underline underline-offset-2"
+                    onClick={retryCompanyOptions}
+                    type="button"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+              {!companyOptionsLoading &&
+                companyOptions &&
+                availableDealCompanies.length === 0 &&
+                !hasCurrentCompanyOption && (
+                  <p className="mt-1 text-sm text-slate-600">
+                    No active Companies are available.
+                  </p>
+                )}
+            </div>
+
+            {isManager && (
+              <div>
+                <label
+                  className="block text-sm font-medium text-slate-700"
+                  htmlFor="deal-owner-sales-rep"
+                >
+                  Owner Sales Rep <span aria-hidden="true">*</span>
+                </label>
+                <select
+                  aria-describedby={
+                    dealFormFieldErrors.ownerSalesRepId
+                      ? 'deal-owner-sales-rep-error'
+                      : undefined
+                  }
+                  aria-invalid={Boolean(dealFormFieldErrors.ownerSalesRepId)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-50"
+                  disabled={
+                    dealFormPending ||
+                    salesRepOptionsLoading ||
+                    !salesRepOptions ||
+                    salesRepOptions.length === 0
+                  }
+                  id="deal-owner-sales-rep"
+                  onChange={(event) => {
+                    setDealOwnerSalesRepId(event.target.value)
+                    clearDealFormFieldError('ownerSalesRepId')
+                  }}
+                  required={!isEditing}
+                  value={dealOwnerSalesRepId}
+                >
+                  {!isEditing && <option value="">Select a Sales Rep</option>}
+                  {isEditing &&
+                    editingDeal &&
+                    !salesRepOptions?.some(
+                      (salesRep) => salesRep.id === editingDeal.ownerSalesRepId,
+                    ) && (
+                      <option value={editingDeal.ownerSalesRepId}>
+                        Current owner ({editingDeal.ownerSalesRepId})
+                      </option>
+                    )}
+                  {salesRepOptions?.map((salesRep) => (
+                    <option key={salesRep.id} value={salesRep.id}>
+                      {salesRep.name} ({salesRep.email})
+                    </option>
+                  ))}
+                </select>
+                {dealFormFieldErrors.ownerSalesRepId && (
+                  <p
+                    className="mt-1 text-sm text-rose-700"
+                    id="deal-owner-sales-rep-error"
+                  >
+                    {dealFormFieldErrors.ownerSalesRepId}
+                  </p>
+                )}
+                {salesRepOptionsLoading && (
+                  <p aria-live="polite" className="mt-1 text-sm text-slate-500" role="status">
+                    Loading Sales Rep options…
+                  </p>
+                )}
+                {salesRepOptionsError && (
+                  <div
+                    className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800"
+                    role="alert"
+                  >
+                    <span>{salesRepOptionsError}</span>
+                    <button
+                      className="font-semibold underline underline-offset-2"
+                      onClick={retrySalesRepOptions}
+                      type="button"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {dealFormError && (
+            <p
+              className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+              role="alert"
+            >
+              {dealFormError}
+            </p>
+          )}
+          <div className="flex flex-wrap justify-end gap-3">
+            <button
+              className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+              disabled={dealFormPending}
+              onClick={closeDealForm}
+              type="button"
+            >
+              Cancel
+            </button>
+            <button
+              className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:bg-blue-400"
+              disabled={dealFormPending}
+              type="submit"
+            >
+              {dealFormPending
+                ? isEditing
+                  ? 'Saving Deal…'
+                  : 'Creating Deal…'
+                : isEditing
+                  ? 'Save changes'
+                  : 'Create Deal'}
+            </button>
+          </div>
+        </form>
+      </section>
+    )
+  }
+
+  function renderDealDetails(deal: SafeDeal) {
+    const companyName =
+      selectedDealCompanyName ??
+      companyOptions?.find((company) => company.id === deal.companyId)?.name ??
+      'Company name unavailable'
+    const canDelete = isManager || deal.ownerSalesRepId === user.id
+    const canManageLifecycle = isManager || deal.ownerSalesRepId === user.id
+    const closed = deal.stage === 'WON' || deal.stage === 'LOST'
+    const validTransitions = DEAL_STAGE_TRANSITIONS[deal.stage]
+    const selectedTransition = validTransitions.find(
+      (transition) => transition.stage === selectedTransitionStage,
+    )
+    const terminalTransition =
+      selectedTransitionStage === 'WON' || selectedTransitionStage === 'LOST'
+    const lifecyclePending = lifecyclePendingAction !== null
+
+    return (
+      <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
+        <div className="flex flex-wrap justify-end gap-3">
+          <button
+            className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+            disabled={
+              dealFormPending ||
+              deletePending ||
+              lifecyclePending ||
+              deleteConfirmationOpen ||
+              Boolean(selectedTransitionStage)
+            }
+            onClick={() => openEditDeal(deal)}
+            ref={editDealButtonRef}
+            type="button"
+          >
+            Edit Deal
+          </button>
+          {canDelete && (
+            <button
+              className="rounded-lg border border-rose-300 px-4 py-2.5 text-sm font-semibold text-rose-800 transition hover:bg-rose-50 focus:outline-none focus:ring-4 focus:ring-rose-100 disabled:cursor-not-allowed disabled:opacity-60"
+              disabled={
+                dealFormPending ||
+                deletePending ||
+                lifecyclePending ||
+                deleteConfirmationOpen ||
+                Boolean(selectedTransitionStage)
+              }
+              onClick={openDeleteConfirmation}
+              ref={deleteDealButtonRef}
+              type="button"
+            >
+              Delete Deal
+            </button>
+          )}
+        </div>
+
+        {dealSuccess && (
+          <p
+            aria-live="polite"
+            className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+            role="status"
+          >
+            {dealSuccess}
+          </p>
+        )}
+
+        {lifecycleSuccess && (
+          <p
+            aria-live="polite"
+            className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+            role="status"
+          >
+            {lifecycleSuccess}
+          </p>
+        )}
+
+        {deleteConfirmationOpen && canDelete && (
+          <section
+            aria-labelledby="delete-deal-confirmation-heading"
+            className="mt-5 rounded-xl border border-rose-200 bg-rose-50 p-4 sm:p-6"
+          >
+            <h2
+              className="text-lg font-semibold text-slate-900"
+              id="delete-deal-confirmation-heading"
+            >
+              Delete this Deal?
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-slate-700">
+              Deleting this Deal removes it from normal views. This action cannot be undone.
+            </p>
+            {deleteError && (
+              <p
+                className="mt-4 rounded-lg border border-rose-300 bg-white px-4 py-3 text-sm text-rose-800"
+                role="alert"
+              >
+                {deleteError}
+              </p>
+            )}
+            <div className="mt-5 flex flex-wrap justify-end gap-3">
+              <button
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={deletePending}
+                onClick={closeDeleteConfirmation}
+                type="button"
+              >
+                Cancel
+              </button>
+              <button
+                className="rounded-lg bg-rose-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-800 focus:outline-none focus:ring-4 focus:ring-rose-200 disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={deletePending}
+                onClick={() => void deleteDeal(deal)}
+                ref={deleteConfirmButtonRef}
+                type="button"
+              >
+                {deletePending ? 'Deleting…' : 'Confirm delete'}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {!deleteConfirmationOpen && (
+          <section
+            aria-labelledby="deal-lifecycle-heading"
+            className="mt-6 border-t border-slate-100 pt-6"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2
+                  className="text-base font-semibold text-slate-900"
+                  id="deal-lifecycle-heading"
+                >
+                  Deal lifecycle
+                </h2>
+                <p className="mt-2 text-sm text-slate-600">
+                  Current stage:{' '}
+                  <span className="inline-flex rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-800">
+                    {deal.stage}
+                  </span>
+                </p>
+              </div>
+              {closed && isManager && (
+                <button
+                  className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:opacity-60"
+                  disabled={
+                    lifecyclePending ||
+                    dealFormPending ||
+                    deletePending ||
+                    dealFormMode === 'edit'
+                  }
+                  onClick={() => void reopenClosedDeal(deal)}
+                  ref={reopenDealButtonRef}
+                  type="button"
+                >
+                  {lifecyclePendingAction === 'reopen'
+                    ? 'Reopening Deal…'
+                    : 'Reopen Deal'}
+                </button>
+              )}
+            </div>
+
+            {!closed && canManageLifecycle && validTransitions.length > 0 && (
+              <div className="mt-5 max-w-xl space-y-4">
+                <div>
+                  <label
+                    className="block text-sm font-medium text-slate-700"
+                    htmlFor="deal-next-stage"
+                  >
+                    Move to stage
+                  </label>
+                  <select
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-50"
+                    disabled={
+                      lifecyclePending ||
+                      dealFormPending ||
+                      deletePending ||
+                      dealFormMode === 'edit'
+                    }
+                    id="deal-next-stage"
+                    onChange={(event) => {
+                      setSelectedTransitionStage(
+                        event.target.value as DealRecordStage | '',
+                      )
+                      setStageTransitionReason('')
+                      setLifecycleError('')
+                    }}
+                    ref={stageTransitionSelectRef}
+                    value={selectedTransitionStage}
+                  >
+                    <option value="">Select a valid next stage</option>
+                    {validTransitions.map((transition) => (
+                      <option key={transition.stage} value={transition.stage}>
+                        {transition.stage}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedTransition?.reasonRequired && (
+                  <div>
+                    <label
+                      className="block text-sm font-medium text-slate-700"
+                      htmlFor="deal-stage-reason"
+                    >
+                      Reason for moving backward <span aria-hidden="true">*</span>
+                    </label>
+                    <textarea
+                      aria-describedby={
+                        lifecycleError ? 'deal-lifecycle-error' : undefined
+                      }
+                      aria-invalid={Boolean(lifecycleError)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                      id="deal-stage-reason"
+                      onChange={(event) => {
+                        setStageTransitionReason(event.target.value)
+                        setLifecycleError('')
+                      }}
+                      required
+                      rows={3}
+                      value={stageTransitionReason}
+                    />
+                  </div>
+                )}
+
+                {terminalTransition && selectedTransition && (
+                  <section
+                    aria-labelledby="deal-stage-confirmation-heading"
+                    className="rounded-xl border border-amber-200 bg-amber-50 p-4"
+                  >
+                    <h3
+                      className="font-semibold text-slate-900"
+                      id="deal-stage-confirmation-heading"
+                    >
+                      Confirm closing this Deal
+                    </h3>
+                    <p className="mt-1 text-sm text-slate-700">
+                      Mark <strong>{deal.title}</strong> as {selectedTransition.stage}?
+                      Closed Deals cannot use normal stage transitions.
+                    </p>
+                    <div className="mt-4 flex flex-wrap justify-end gap-3">
+                      <button
+                        className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+                        disabled={lifecyclePending}
+                        onClick={() => {
+                          restoreLifecycleFocusRef.current = true
+                          setSelectedTransitionStage('')
+                          setStageTransitionReason('')
+                          setLifecycleError('')
+                        }}
+                        type="button"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:opacity-60"
+                        disabled={lifecyclePending}
+                        onClick={() => void submitDealStageTransition(deal)}
+                        ref={stageTransitionConfirmButtonRef}
+                        type="button"
+                      >
+                        {lifecyclePendingAction === 'transition'
+                          ? 'Updating stage…'
+                          : `Confirm ${selectedTransition.stage}`}
+                      </button>
+                    </div>
+                  </section>
+                )}
+
+                {!terminalTransition && selectedTransition && (
+                  <div className="flex flex-wrap justify-end gap-3">
+                    <button
+                      className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={lifecyclePending}
+                      onClick={() => {
+                        restoreLifecycleFocusRef.current = true
+                        setSelectedTransitionStage('')
+                        setStageTransitionReason('')
+                        setLifecycleError('')
+                      }}
+                      type="button"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={lifecyclePending}
+                      onClick={() => void submitDealStageTransition(deal)}
+                      type="button"
+                    >
+                      {lifecyclePendingAction === 'transition'
+                        ? 'Updating stage…'
+                        : 'Update stage'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!closed && !canManageLifecycle && (
+              <p className="mt-4 text-sm text-slate-500">
+                Stage changes are available to the Deal owner and Managers.
+              </p>
+            )}
+            {closed && !isManager && (
+              <p className="mt-4 text-sm text-slate-500">
+                This Deal is closed. Only Managers can reopen it.
+              </p>
+            )}
+            {lifecyclePendingAction && (
+              <p aria-live="polite" className="mt-3 text-sm text-slate-500" role="status">
+                {lifecyclePendingAction === 'reopen'
+                  ? 'Reopening Deal…'
+                  : 'Updating Deal stage…'}
+              </p>
+            )}
+            {lifecycleError && (
+              <p
+                className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+                id="deal-lifecycle-error"
+                role="alert"
+              >
+                {lifecycleError}
+              </p>
+            )}
+          </section>
+        )}
+
+        {dealFormMode === 'edit' && renderDealForm(deal)}
+
+        {!deleteConfirmationOpen && (
+          <dl className="mt-7 grid gap-x-6 gap-y-4 border-t border-slate-100 pt-6 sm:grid-cols-2">
+            <div>
+              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Deal title
+              </dt>
+              <dd className="mt-1 break-words text-sm text-slate-800">{deal.title}</dd>
+            </div>
+            <div>
+              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Company
+              </dt>
+              <dd className="mt-1 break-words text-sm text-slate-800">{companyName}</dd>
+            </div>
+            <div>
+              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Value
+              </dt>
+              <dd className="mt-1 text-sm text-slate-800">${deal.value}</dd>
+            </div>
+            <div>
+              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Expected close date
+              </dt>
+              <dd className="mt-1 text-sm text-slate-800">
+                <time dateTime={deal.expectedCloseDate}>
+                  {formatExpectedCloseDate(deal.expectedCloseDate)} UTC
+                </time>
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Stage
+              </dt>
+              <dd className="mt-1 text-sm text-slate-800">{deal.stage}</dd>
+            </div>
+            <div>
+              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Owner Sales Rep ID
+              </dt>
+              <dd className="mt-1 break-all font-mono text-xs text-slate-800">
+                {deal.ownerSalesRepId}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Created
+              </dt>
+              <dd className="mt-1 text-sm text-slate-800">
+                <time dateTime={deal.createdAt}>{formatCompanyDate(deal.createdAt)}</time>
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Updated
+              </dt>
+              <dd className="mt-1 text-sm text-slate-800">
+                <time dateTime={deal.updatedAt}>{formatCompanyDate(deal.updatedAt)}</time>
+              </dd>
+            </div>
+          </dl>
+        )}
+      </article>
+    )
+  }
+
+  if (selectedDealId) {
+    const matchingDetail =
+      dealDetail?.dealId === selectedDealId ? dealDetail : null
+    return (
+      <section aria-labelledby="deal-details-heading">
+        <button
+          className="mb-6 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+          disabled={
+            dealFormPending || deletePending || lifecyclePendingAction !== null
+          }
+          onClick={returnToDealsList}
+          type="button"
+        >
+          <span aria-hidden="true" className="mr-2">←</span>
+          Back to Deals
+        </button>
+        <h1
+          className="mb-6 break-words text-2xl font-bold tracking-tight text-slate-900 focus:outline-none sm:text-3xl"
+          id="deal-details-heading"
+          ref={dealDetailsHeadingRef}
+          tabIndex={-1}
+        >
+          {matchingDetail?.status === 'loaded' ? matchingDetail.deal.title : 'Deal details'}
+        </h1>
+        {matchingDetail?.status === 'loading' && (
+          <div
+            aria-live="polite"
+            className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-sm text-slate-600 shadow-sm"
+            role="status"
+          >
+            Loading Deal details…
+          </div>
+        )}
+        {matchingDetail?.status === 'error' && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+            role="alert"
+          >
+            <span>{matchingDetail.message}</span>
+            <button
+              className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2"
+              onClick={retryDealDetails}
+              type="button"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+        {matchingDetail?.status === 'loaded' && renderDealDetails(matchingDetail.deal)}
+        {!matchingDetail && (
+          <div
+            aria-live="polite"
+            className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-sm text-slate-600 shadow-sm"
+            role="status"
+          >
+            Loading Deal details…
+          </div>
+        )}
+      </section>
+    )
+  }
+
+  return (
+    <section aria-labelledby="deals-heading">
+      <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-sm font-semibold text-blue-700">Directory</p>
+          <h1
+            className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl"
+            id="deals-heading"
+            ref={dealsHeadingRef}
+            tabIndex={-1}
+          >
+            Deals
+          </h1>
+          <p className="mt-2 text-sm text-slate-600">
+            Deals available to your account.
+          </p>
+        </div>
+        <button
+          aria-expanded={dealFormMode === 'create'}
+          className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:opacity-60"
+          disabled={dealFormPending}
+          onClick={dealFormMode === 'create' ? closeDealForm : openCreateDeal}
+          ref={createDealButtonRef}
+          type="button"
+        >
+          {dealFormMode === 'create' ? 'Close Deal form' : 'Create Deal'}
+        </button>
+      </div>
+
+      {dealSuccess && (
+        <p
+          aria-live="polite"
+          className="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+          role="status"
+        >
+          {dealSuccess}
+        </p>
+      )}
+      {deleteSuccess && (
+        <p
+          aria-live="polite"
+          className="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+          role="status"
+        >
+          {deleteSuccess}
+        </p>
+      )}
+
+      {dealFormMode === 'create' && renderDealForm()}
+
+      <section
+        aria-label="Deal search and filters"
+        className="mb-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+      >
+        <form
+          className="flex flex-wrap items-end gap-4"
+          onSubmit={(event) => {
+            event.preventDefault()
+            setAppliedSearch(searchInput.trim())
+            setPage(1)
+          }}
+        >
+          <div className="min-w-[14rem] flex-1">
+            <label
+              className="block text-sm font-medium text-slate-700"
+              htmlFor="deal-search"
+            >
+              Search Deals
+            </label>
+            <input
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+              id="deal-search"
+              onChange={(event) => setSearchInput(event.target.value)}
+              placeholder="Title or Company"
+              type="search"
+              value={searchInput}
+            />
+          </div>
+          <button
+            className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100"
+            type="submit"
+          >
+            Search
+          </button>
+          <div>
+            <label
+              className="block text-sm font-medium text-slate-700"
+              htmlFor="deal-company-filter"
+            >
+              Company
+            </label>
+            <select
+              className="mt-1 min-w-44 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+              id="deal-company-filter"
+              onChange={(event) => {
+                setCompanyFilter(event.target.value)
+                setPage(1)
+              }}
+              value={companyFilter}
+            >
+              <option value="">All Companies</option>
+              {companyOptions?.map((company) => (
+                <option key={company.id} value={company.id}>
+                  {company.name}{company.archivedAt ? ' (Archived)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label
+              className="block text-sm font-medium text-slate-700"
+              htmlFor="deal-stage-filter"
+            >
+              Stage
+            </label>
+            <select
+              className="mt-1 min-w-40 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+              id="deal-stage-filter"
+              onChange={(event) => {
+                setStageFilter(event.target.value)
+                setPage(1)
+              }}
+              value={stageFilter}
+            >
+              <option value="">All stages</option>
+              {DEAL_STAGE_VALUES.map((stage) => (
+                <option key={stage} value={stage}>{stage}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label
+              className="block text-sm font-medium text-slate-700"
+              htmlFor="deal-owner-filter"
+            >
+              Owner
+            </label>
+            <select
+              className="mt-1 min-w-44 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+              id="deal-owner-filter"
+              onChange={(event) => {
+                setOwnerFilter(event.target.value)
+                setPage(1)
+              }}
+              value={ownerFilter}
+            >
+              <option value="">All owners</option>
+              {isManager
+                ? salesRepOptions?.map((salesRep) => (
+                    <option key={salesRep.id} value={salesRep.id}>
+                      {salesRep.name}
+                    </option>
+                  ))
+                : knownOwnerIds.map((ownerId) => (
+                    <option key={ownerId} value={ownerId}>
+                      {ownerId === user.id ? 'You' : ownerId}
+                    </option>
+                  ))}
+            </select>
+          </div>
+          <div>
+            <label
+              className="block text-sm font-medium text-slate-700"
+              htmlFor="deal-sort-by"
+            >
+              Sort by
+            </label>
+            <select
+              className="mt-1 min-w-44 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+              id="deal-sort-by"
+              onChange={(event) => {
+                setSortBy(event.target.value as DealSortBy)
+                setPage(1)
+              }}
+              value={sortBy}
+            >
+              <option value="updatedAt">Last updated</option>
+              <option value="value">Value</option>
+              <option value="expectedCloseDate">Expected close date</option>
+            </select>
+          </div>
+          <div>
+            <label
+              className="block text-sm font-medium text-slate-700"
+              htmlFor="deal-sort-order"
+            >
+              Order
+            </label>
+            <select
+              className="mt-1 min-w-32 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+              id="deal-sort-order"
+              onChange={(event) => {
+                setSortOrder(event.target.value as 'asc' | 'desc')
+                setPage(1)
+              }}
+              value={sortOrder}
+            >
+              <option value="desc">Descending</option>
+              <option value="asc">Ascending</option>
+            </select>
+          </div>
+        </form>
+        {(companyOptionsLoading || companyOptionsError) && (
+          <div className="mt-4">
+            {companyOptionsLoading && (
+              <p aria-live="polite" className="text-sm text-slate-500" role="status">
+                Loading Company filters…
+              </p>
+            )}
+            {companyOptionsError && (
+              <div
+                className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800"
+                role="alert"
+              >
+                <span>{companyOptionsError}</span>
+                <button
+                  className="font-semibold underline underline-offset-2"
+                  onClick={retryCompanyOptions}
+                  type="button"
+                >
+                  Retry Companies
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {isManager && (salesRepOptionsLoading || salesRepOptionsError) && (
+          <div className="mt-4">
+            {salesRepOptionsLoading && (
+              <p aria-live="polite" className="text-sm text-slate-500" role="status">
+                Loading Owner filters…
+              </p>
+            )}
+            {salesRepOptionsError && (
+              <div
+                className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800"
+                role="alert"
+              >
+                <span>{salesRepOptionsError}</span>
+                <button
+                  className="font-semibold underline underline-offset-2"
+                  onClick={retrySalesRepOptions}
+                  type="button"
+                >
+                  Retry Sales Reps
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {dealsError && (
+        <div
+          className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+          role="alert"
+        >
+          <span>{dealsError}</span>
+          <button
+            className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2"
+            onClick={retryDeals}
+            type="button"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {dealsLoading && (
+        <p aria-live="polite" className="mb-4 text-sm text-slate-500" role="status">
+          {deals ? 'Refreshing Deals…' : 'Loading Deals…'}
+        </p>
+      )}
+      {pagination && (
+        <p className="mb-3 text-sm text-slate-600">
+          {pagination.total.toLocaleString()} total Deals
+        </p>
+      )}
+      {deals && deals.length > 0 && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <ul className="divide-y divide-slate-100">
+            {deals.map((deal) => (
+              <li className="p-4 sm:p-5" key={deal.id}>
+                <button
+                  aria-label={`View details for ${deal.title}`}
+                  className="w-full rounded-lg text-left focus:outline-none focus:ring-4 focus:ring-blue-100"
+                  onClick={() => selectDeal(deal)}
+                  ref={(element) => {
+                    if (element) dealListButtonRefs.current.set(deal.id, element)
+                    else dealListButtonRefs.current.delete(deal.id)
+                  }}
+                  type="button"
+                >
+                  <span className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <span className="min-w-0">
+                      <span className="block truncate text-base font-semibold text-slate-900">
+                        {deal.title}
+                      </span>
+                      <span className="mt-1 block truncate text-sm text-slate-600">
+                        {deal.companyName ?? 'Company unavailable'}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-sm font-semibold text-slate-800">
+                      ${deal.value}
+                    </span>
+                  </span>
+                  <span className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-slate-500">
+                    <span>Stage: {deal.stage}</span>
+                    <span>
+                      Expected close:{' '}
+                      <time dateTime={deal.expectedCloseDate}>
+                        {formatExpectedCloseDate(deal.expectedCloseDate)} UTC
+                      </time>
+                    </span>
+                    <span>Owner ID: {deal.ownerSalesRepId}</span>
+                    <span>
+                      Updated: <time dateTime={deal.updatedAt}>{formatCompanyDate(deal.updatedAt)}</time>
+                    </span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-4 sm:px-5">
+            <div className="flex items-center gap-3">
+              <button
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={page <= 1 || dealsLoading}
+                onClick={() => setPage((current) => Math.max(1, current - 1))}
+                type="button"
+              >
+                Previous
+              </button>
+              <span className="text-sm tabular-nums text-slate-600">
+                Page {pagination?.page ?? page} of {pagination?.totalPages ?? 0}
+              </span>
+              <button
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={
+                  dealsLoading ||
+                  !pagination ||
+                  pagination.page >= pagination.totalPages
+                }
+                onClick={() => setPage((current) => current + 1)}
+                type="button"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {!dealsLoading && !dealsError && deals?.length === 0 && (
+        <p
+          aria-live="polite"
+          className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-sm text-slate-600 shadow-sm"
+          role="status"
+        >
+          No Deals match the current search and filters.
+        </p>
+      )}
+      {!deals && !dealsLoading && !dealsError && (
+        <p
+          aria-live="polite"
+          className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-sm text-slate-600 shadow-sm"
+          role="status"
+        >
+          Deals are not available yet.
+        </p>
+      )}
+    </section>
+  )
+}
+
 interface DashboardViewProps {
   user: SafeUser
+  sessionToken: string | null
   dashboard: DashboardResponse | null
   loading: boolean
   error: string
@@ -923,10 +5184,12 @@ interface DashboardViewProps {
   onToggleAlerts: () => void
   onDismissAlert: (alert: PastDueAlert) => void
   onLogout: () => void
+  onSessionExpired: () => void
 }
 
 function DashboardView({
   user,
+  sessionToken,
   dashboard,
   loading,
   error,
@@ -941,6 +5204,7 @@ function DashboardView({
   onToggleAlerts,
   onDismissAlert,
   onLogout,
+  onSessionExpired,
 }: DashboardViewProps) {
   const [activeModule, setActiveModule] = useState<AppModule>('dashboard')
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
@@ -1275,6 +5539,18 @@ function DashboardView({
           </>
         )}
             </>
+          ) : activeModule === 'companies' ? (
+            <CompaniesModule
+              onSessionExpired={onSessionExpired}
+              sessionToken={sessionToken}
+              user={user}
+            />
+          ) : activeModule === 'deals' ? (
+            <DealsModule
+              onSessionExpired={onSessionExpired}
+              sessionToken={sessionToken}
+              user={user}
+            />
           ) : (
             <ModulePlaceholder module={activeModule} />
           )}
@@ -1775,6 +6051,7 @@ function App() {
       dashboard={dashboard}
       error={dashboardError}
       loading={dashboardLoading}
+      sessionToken={sessionToken}
       pastDueAlerts={pastDueAlerts}
       alertsLoading={alertsLoading}
       alertsError={alertsError}
@@ -1786,6 +6063,7 @@ function App() {
       onRetry={() => setDashboardRetry((attempt) => attempt + 1)}
       onRetryAlerts={() => setAlertsRetry((attempt) => attempt + 1)}
       onToggleAlerts={() => setAlertsOpen((open) => !open)}
+      onSessionExpired={expireSession}
       user={user}
     />
   )
