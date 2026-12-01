@@ -2,9 +2,9 @@
 
 ## Current components
 
-- **Frontend:** React, TypeScript, Vite, and Tailwind CSS. The dashboard landing
-  view and minimal login integration are implemented; past-due alert navigation
-  and display remain for the frontend phase.
+- **Frontend:** React, TypeScript, Vite, and Tailwind CSS. The authenticated
+  Dashboard, Companies, Deals, and Pipeline views are implemented. Past-due
+  alert navigation and display remain for the frontend phase.
 - **Backend:** Node.js and Express 5 with TypeScript. It exposes health,
   authentication, Company, Deal, collaborator, dashboard, and past-due alert
   REST endpoints.
@@ -105,6 +105,13 @@ pagination. Managers see all Deals; Sales Reps see Deals they own or
 collaborate on, including VIEW collaborators. Company collaborator access
 does not grant Deal access. Results include safe Deal fields and the related
 Company name only, with `_id` as a deterministic sort tie-breaker.
+
+The Pipeline frontend groups Deals into the six lifecycle stages using this
+same discovery endpoint, requesting one server-paginated page per stage with a
+per-stage Load More control for subsequent pages. Search, Company, owner, and
+sort filters are sent to the server. Selecting a card opens the existing Deal
+detail view, where lifecycle transitions continue to use the stage API and its
+existing permission checks.
 
 Bulk operations use `POST /api/deals/bulk/reassign` and
 `POST /api/deals/bulk/stage`. Reassignment is Manager-only; stage advancement
