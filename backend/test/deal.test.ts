@@ -7,6 +7,8 @@ import request from 'supertest'
 import type { DealStage } from '../src/types/dealLifecycle.ts'
 import { validateDealStageTransition } from '../src/types/dealLifecycle.ts'
 
+type SupertestResponse = Awaited<ReturnType<ReturnType<typeof request>['get']>>
+
 const testJwtSecret = randomBytes(32).toString('hex')
 const testPassword = randomBytes(32).toString('base64url')
 
@@ -431,7 +433,7 @@ test('Deal creation rolls back when DEAL_CREATED activity persistence fails', as
 test('Deal creation failure does not create a DEAL_CREATED activity', async () => {
   const owner = await createTestUser('SALES_REP', 'deal-activity-deal-failure-owner@example.com')
   const company = await createTestCompany(owner._id.toString())
-  let response: Awaited<ReturnType<typeof request>>
+  let response: SupertestResponse
   await setCollectionValidator(Deal.collection.name, {
     title: { $in: ['REJECTED_BY_TEST_VALIDATOR'] },
   })
@@ -1053,7 +1055,7 @@ test('Deal reassignment rolls back when OWNER_REASSIGNED activity persistence fa
     permission: 'EDIT',
   })
 
-  let response: Awaited<ReturnType<typeof request>>
+  let response: SupertestResponse
   await setCollectionValidator(DealActivity.collection.name, {
     type: { $in: ['REJECTED_BY_TEST_VALIDATOR'] },
   })
@@ -1106,7 +1108,7 @@ test('Deal reassignment rolls back when incoming collaborator cleanup fails', as
     },
   })
 
-  let response: Awaited<ReturnType<typeof request>>
+  let response: SupertestResponse
   try {
     response = await request(app)
       .patch(`/api/deals/${deal._id}`)
@@ -1458,7 +1460,7 @@ test('Deal stage remains unchanged when stage activity persistence fails', async
   const owner = await createTestUser('SALES_REP', 'deal-stage-activity-failure@example.com')
   const company = await createTestCompany(owner._id.toString())
   const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
-  let response: Awaited<ReturnType<typeof request>>
+  let response: SupertestResponse
   await setCollectionValidator(DealActivity.collection.name, {
     type: { $in: ['REJECTED_BY_TEST_VALIDATOR'] },
   })
@@ -1480,7 +1482,7 @@ test('Failed Deal stage update does not create a stage activity', async () => {
   const owner = await createTestUser('SALES_REP', 'deal-stage-update-failure@example.com')
   const company = await createTestCompany(owner._id.toString())
   const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
-  let response: Awaited<ReturnType<typeof request>>
+  let response: SupertestResponse
   await setCollectionValidator(Deal.collection.name, { stage: { $eq: 'NEW' } })
   try {
     response = await request(app)
@@ -1697,7 +1699,7 @@ test('Activity insertion failure rolls back Deal reopening', async () => {
     stage: 'WON',
     stageBeforeClosure: 'NEGOTIATION',
   })
-  let response: Awaited<ReturnType<typeof request>>
+  let response: SupertestResponse
   await setCollectionValidator(DealActivity.collection.name, {
     type: { $in: ['REJECTED_BY_TEST_VALIDATOR'] },
   })
@@ -1731,7 +1733,7 @@ test('Failed Deal reopening update does not create an activity', async () => {
     stage: 'LOST',
     stageBeforeClosure: 'PROPOSAL',
   })
-  let response: Awaited<ReturnType<typeof request>>
+  let response: SupertestResponse
   await setCollectionValidator(Deal.collection.name, { stage: { $eq: 'LOST' } })
   try {
     response = await request(app)
@@ -2136,11 +2138,184 @@ test('Deal activity history uses chronological order and _id tie-breaking', asyn
   )
 })
 
+test('Global Deal activity feed enforces visibility before filters and pagination', async () => {
+  const manager = await createTestUser('MANAGER', 'global-activity-manager@example.com')
+  const viewer = await createTestUser('SALES_REP', 'global-activity-viewer@example.com')
+  const companyOnly = await createTestUser(
+    'SALES_REP',
+    'global-activity-company-only@example.com',
+  )
+  const unrelatedOwner = await createTestUser(
+    'SALES_REP',
+    'global-activity-unrelated-owner@example.com',
+  )
+  const unrelated = await createTestUser('SALES_REP', 'global-activity-unrelated@example.com')
+
+  const ownedCompany = await createTestCompany(viewer._id.toString(), 'Owned Company')
+  const viewerCompany = await createTestCompany(
+    unrelatedOwner._id.toString(),
+    'Viewer Company',
+  )
+  const companyOnlyCompany = await createTestCompany(
+    unrelatedOwner._id.toString(),
+    'Company Only Company',
+  )
+  const unrelatedCompany = await createTestCompany(
+    unrelatedOwner._id.toString(),
+    'Unrelated Company',
+  )
+
+  const ownedDeal = await createDiscoveryDeal(
+    viewer._id.toString(),
+    ownedCompany._id.toString(),
+    { title: 'Owned Alpha Deal' },
+  )
+  const viewerDeal = await createDiscoveryDeal(
+    unrelatedOwner._id.toString(),
+    viewerCompany._id.toString(),
+    { title: 'Shared Beta Deal' },
+  )
+  const companyOnlyDeal = await createDiscoveryDeal(
+    unrelatedOwner._id.toString(),
+    companyOnlyCompany._id.toString(),
+    { title: 'Company-only Hidden Deal' },
+  )
+  const unrelatedDeal = await createDiscoveryDeal(
+    unrelatedOwner._id.toString(),
+    unrelatedCompany._id.toString(),
+    { title: 'Unrelated Hidden Deal' },
+  )
+
+  await DealCollaborator.create({
+    deal: viewerDeal._id,
+    salesRep: viewer._id,
+    permission: 'VIEW',
+  })
+  await CompanyCollaborator.create({
+    company: companyOnlyCompany._id,
+    salesRep: companyOnly._id,
+    permission: 'EDIT',
+  })
+  await DealActivity.insertMany(
+    [
+      {
+        deal: ownedDeal._id,
+        actor: manager._id,
+        type: 'NOTE_ADDED',
+        note: 'Visible note',
+        createdAt: new Date('2031-01-01T00:00:00.000Z'),
+      },
+      {
+        deal: viewerDeal._id,
+        actor: manager._id,
+        type: 'STAGE_MOVED_BACK',
+        fromStage: 'PROPOSAL',
+        toStage: 'QUALIFIED',
+        reason: 'Customer requested more time',
+        createdAt: new Date('2031-01-02T00:00:00.000Z'),
+      },
+      {
+        deal: companyOnlyDeal._id,
+        actor: manager._id,
+        type: 'STAGE_CHANGED',
+        fromStage: 'NEW',
+        toStage: 'QUALIFIED',
+        createdAt: new Date('2031-01-03T00:00:00.000Z'),
+      },
+      {
+        deal: unrelatedDeal._id,
+        actor: manager._id,
+        type: 'NOTE_ADDED',
+        note: 'Not visible',
+        createdAt: new Date('2031-01-04T00:00:00.000Z'),
+      },
+    ],
+    { timestamps: false },
+  )
+
+  const firstPage = await request(app)
+    .get('/api/deals/activity?page=1&pageSize=1')
+    .set('Authorization', `Bearer ${bearerToken(viewer)}`)
+  assert.equal(firstPage.status, 200)
+  assert.equal(firstPage.body.pagination.total, 2)
+  assert.equal(firstPage.body.pagination.totalPages, 2)
+  assert.equal(firstPage.body.activities.length, 1)
+  assert.equal(firstPage.body.activities[0].dealId, ownedDeal._id.toString())
+
+  const secondPage = await request(app)
+    .get('/api/deals/activity?page=2&pageSize=1')
+    .set('Authorization', `Bearer ${bearerToken(viewer)}`)
+  assert.equal(secondPage.status, 200)
+  assert.equal(secondPage.body.pagination.page, 2)
+  assert.equal(secondPage.body.pagination.total, 2)
+  assert.equal(secondPage.body.activities[0].dealId, viewerDeal._id.toString())
+
+  const filtered = await request(app)
+    .get(
+      `/api/deals/activity?type=STAGE_MOVED_BACK&dealId=${viewerDeal._id}&search=Shared`,
+    )
+    .set('Authorization', `Bearer ${bearerToken(viewer)}`)
+  assert.equal(filtered.status, 200)
+  assert.equal(filtered.body.activities.length, 1)
+  const [activity] = filtered.body.activities
+  assert.equal(activity.dealTitle, 'Shared Beta Deal')
+  assert.equal(activity.companyName, 'Viewer Company')
+  assert.equal(activity.ownerSalesRepId, unrelatedOwner._id.toString())
+  assert.equal(activity.reason, 'Customer requested more time')
+  assert.deepEqual(Object.keys(activity).sort(), [
+    'actor',
+    'companyName',
+    'createdAt',
+    'dealId',
+    'dealTitle',
+    'fromStage',
+    'id',
+    'newOwnerId',
+    'note',
+    'ownerSalesRepId',
+    'previousOwnerId',
+    'reason',
+    'toStage',
+    'type',
+  ])
+  assert.deepEqual(Object.keys(activity.actor).sort(), ['id', 'name'])
+  assert.equal(activity.actor.name, manager.name)
+  assert.equal(JSON.stringify(activity).includes('passwordHash'), false)
+  assert.equal(JSON.stringify(activity).includes('email'), false)
+  assert.equal(JSON.stringify(activity).includes('role'), false)
+
+  for (const inaccessibleDeal of [companyOnlyDeal, unrelatedDeal]) {
+    const inaccessible = await request(app)
+      .get(`/api/deals/activity?dealId=${inaccessibleDeal._id}`)
+      .set('Authorization', `Bearer ${bearerToken(viewer)}`)
+    assert.equal(inaccessible.status, 200)
+    assert.equal(inaccessible.body.pagination.total, 0)
+    assert.deepEqual(inaccessible.body.activities, [])
+  }
+
+  const companyOnlyResponse = await request(app)
+    .get('/api/deals/activity')
+    .set('Authorization', `Bearer ${bearerToken(companyOnly)}`)
+  assert.equal(companyOnlyResponse.status, 200)
+  assert.equal(companyOnlyResponse.body.pagination.total, 0)
+
+  const managerResponse = await request(app)
+    .get('/api/deals/activity')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+  assert.equal(managerResponse.status, 200)
+  assert.equal(managerResponse.body.pagination.total, 4)
+
+  const invalidType = await request(app)
+    .get('/api/deals/activity?type=PASSWORD_CHANGED')
+    .set('Authorization', `Bearer ${bearerToken(manager)}`)
+  assert.equal(invalidType.status, 400)
+})
+
 test('Deal note insertion failure leaves no NOTE_ADDED activity', async () => {
   const owner = await createTestUser('SALES_REP', 'deal-note-insertion-failure@example.com')
   const company = await createTestCompany(owner._id.toString())
   const deal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
-  let response: Awaited<ReturnType<typeof request>>
+  let response: SupertestResponse
   await setCollectionValidator(DealActivity.collection.name, {
     type: { $in: ['REJECTED_BY_TEST_VALIDATOR'] },
   })
@@ -2482,7 +2657,7 @@ test('Bulk reassignment preserves successes and rolls back an item whose activit
     { deal: rejectedDeal._id, salesRep: newOwner._id, permission: 'VIEW' },
   ])
 
-  let response: Awaited<ReturnType<typeof request>>
+  let response: SupertestResponse
   await setCollectionValidator(DealActivity.collection.name, {
     deal: { $ne: rejectedDeal._id },
   })
@@ -2634,7 +2809,7 @@ test('Bulk stage activity failures roll back only the failing Deal', async () =>
   const successfulDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
   const rejectedDeal = await createDealAtStage(owner._id.toString(), company._id.toString(), 'NEW')
 
-  let response: Awaited<ReturnType<typeof request>>
+  let response: SupertestResponse
   await setCollectionValidator(DealActivity.collection.name, {
     deal: { $ne: rejectedDeal._id },
   })

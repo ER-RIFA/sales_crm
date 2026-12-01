@@ -121,6 +121,16 @@ read access, including VIEW collaborators. It is returned in ascending
 `createdAt`, then `_id` order. Both endpoints serialize activity fields from an
 explicit allowlist, and actor data contains only `id` and `name`.
 
+The Activity module uses `GET /api/deals/activity` with optional `type`,
+`dealId`, `search`, `page`, and `pageSize` query parameters. The endpoint
+applies Deal visibility before filtering, sorting, counting, and pagination.
+Managers see activity for all Deals; Sales Reps see only activity for owned or
+Deal-collaborated Deals. Search matches Deal titles, and exact Deal ID filters
+for an accessible Deal without revealing whether inaccessible Deals exist.
+Results are ordered by ascending activity timestamp and `_id`, with a default
+page size of 25 and a maximum of 100. The response includes the same safe
+activity fields plus the accessible Deal title, owner ID, and Company name.
+
 `GET /api/deals` lists Deals accessible to the authenticated viewer across
 Companies. Optional query parameters are `search` (case-insensitive substring
 across Deal title and Company name), `companyId`, `stage`, `ownerSalesRepId`,

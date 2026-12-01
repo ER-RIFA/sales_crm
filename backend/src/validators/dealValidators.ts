@@ -1,5 +1,6 @@
 import { Types } from 'mongoose'
 import { z } from 'zod'
+import { DEAL_ACTIVITY_TYPES } from '../types/dealActivity.ts'
 import { DEAL_STAGES } from '../types/dealLifecycle.ts'
 
 const objectIdSchema = z.string().regex(/^[\da-f]{24}$/i)
@@ -115,6 +116,28 @@ export const listDealsQuerySchema = z
     }
   })
 
+export const listDealActivityQuerySchema = z
+  .object({
+    type: z.enum(DEAL_ACTIVITY_TYPES).optional(),
+    dealId: objectIdSchema.optional(),
+    search: z.string().trim().min(1).max(100).optional(),
+    page: positiveIntegerQuerySchema.optional().transform((value) => value ?? 1),
+    pageSize: positiveIntegerQuerySchema
+      .refine((value) => value <= 100, 'must be at most 100')
+      .optional()
+      .transform((value) => value ?? 25),
+  })
+  .strict()
+  .superRefine(({ page, pageSize }, context) => {
+    if (!Number.isSafeInteger((page - 1) * pageSize)) {
+      context.addIssue({
+        code: 'custom',
+        path: ['page'],
+        message: 'must be small enough to calculate a safe page offset',
+      })
+    }
+  })
+
 export type CreateDealInput = z.infer<typeof createDealSchema>
 export type UpdateDealInput = z.infer<typeof updateDealSchema>
 export type TransitionDealStageInput = z.infer<typeof transitionDealStageSchema>
@@ -122,3 +145,4 @@ export type BulkReassignDealsInput = z.infer<typeof bulkReassignDealsSchema>
 export type BulkAdvanceDealsInput = z.infer<typeof bulkAdvanceDealsSchema>
 export type AddDealNoteInput = z.infer<typeof addDealNoteSchema>
 export type ListDealsQuery = z.infer<typeof listDealsQuerySchema>
+export type ListDealActivityQuery = z.infer<typeof listDealActivityQuerySchema>

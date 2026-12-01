@@ -24,6 +24,7 @@ import type {
   BulkAdvanceDealsInput,
   BulkReassignDealsInput,
   CreateDealInput,
+  ListDealActivityQuery,
   ListDealsQuery,
   TransitionDealStageInput,
   UpdateDealInput,
@@ -115,6 +116,35 @@ export interface SafeDealActivity {
   previousOwnerId: string | null
   newOwnerId: string | null
   createdAt: Date
+}
+
+export interface SafeDealActivityListItem extends SafeDealActivity {
+  dealTitle: string
+  ownerSalesRepId: string
+  companyName: string | null
+}
+
+interface DealActivityListRow {
+  activityId: Types.ObjectId
+  dealId: Types.ObjectId
+  dealTitle: string
+  ownerSalesRepId: Types.ObjectId
+  companyName: string | null
+  actorId: Types.ObjectId
+  actorName: string | null
+  type: DealActivityType
+  fromStage: DealStage | null
+  toStage: DealStage | null
+  reason: string | null
+  note: string | null
+  previousOwnerId: Types.ObjectId | null
+  newOwnerId: Types.ObjectId | null
+  createdAt: Date
+}
+
+interface DealActivityListFacet {
+  activities: DealActivityListRow[]
+  total: Array<{ count: number }>
 }
 
 function toSafeDealActivity(
@@ -600,6 +630,128 @@ export async function listDealActivity(
   return activities.map((activity) =>
     toSafeDealActivity(activity, actorNames.get(activity.actor.toString()) ?? null),
   )
+}
+
+export async function listDealActivityFeed(
+  input: ListDealActivityQuery,
+  auth: DealAuth,
+): Promise<{
+  activities: SafeDealActivityListItem[]
+  pagination: { page: number; pageSize: number; total: number; totalPages: number }
+}> {
+  const pipeline: PipelineStage[] = []
+  addDealVisibilityStages(pipeline, auth)
+
+  const dealFilters: Record<string, unknown> = {}
+  if (input.dealId) {
+    dealFilters._id = new Types.ObjectId(input.dealId)
+  }
+  if (Object.keys(dealFilters).length > 0) {
+    pipeline.push({ $match: dealFilters })
+  }
+
+  pipeline.push({
+    $lookup: {
+      from: Company.collection.name,
+      localField: 'company',
+      foreignField: '_id',
+      pipeline: [{ $project: { _id: 0, name: 1 } }],
+      as: 'companyInfo',
+    },
+  })
+  pipeline.push({
+    $unwind: { path: '$companyInfo', preserveNullAndEmptyArrays: true },
+  })
+
+  if (input.search) {
+    pipeline.push({
+      $match: { title: new RegExp(escapeRegex(input.search), 'i') },
+    })
+  }
+
+  pipeline.push({
+    $lookup: {
+      from: DealActivity.collection.name,
+      localField: '_id',
+      foreignField: 'deal',
+      as: 'activity',
+    },
+  })
+  pipeline.push({ $unwind: '$activity' })
+  if (input.type) {
+    pipeline.push({ $match: { 'activity.type': input.type } })
+  }
+  pipeline.push({ $sort: { 'activity.createdAt': 1, 'activity._id': 1 } })
+
+  const offset = (input.page - 1) * input.pageSize
+  pipeline.push({
+    $facet: {
+      activities: [
+        { $skip: offset },
+        { $limit: input.pageSize },
+        {
+          $lookup: {
+            from: User.collection.name,
+            localField: 'activity.actor',
+            foreignField: '_id',
+            pipeline: [{ $project: { _id: 0, name: 1 } }],
+            as: 'actorInfo',
+          },
+        },
+        { $unwind: { path: '$actorInfo', preserveNullAndEmptyArrays: true } },
+        {
+          $project: {
+            _id: 0,
+            activityId: '$activity._id',
+            dealId: '$_id',
+            dealTitle: '$title',
+            ownerSalesRepId: '$ownerSalesRep',
+            companyName: { $ifNull: ['$companyInfo.name', null] },
+            actorId: '$activity.actor',
+            actorName: { $ifNull: ['$actorInfo.name', null] },
+            type: '$activity.type',
+            fromStage: { $ifNull: ['$activity.fromStage', null] },
+            toStage: { $ifNull: ['$activity.toStage', null] },
+            reason: { $ifNull: ['$activity.reason', null] },
+            note: { $ifNull: ['$activity.note', null] },
+            previousOwnerId: { $ifNull: ['$activity.previousOwner', null] },
+            newOwnerId: { $ifNull: ['$activity.newOwner', null] },
+            createdAt: '$activity.createdAt',
+          },
+        },
+      ],
+      total: [{ $count: 'count' }],
+    },
+  })
+
+  const [facet] = await Deal.aggregate<DealActivityListFacet>(pipeline)
+  const total = facet?.total[0]?.count ?? 0
+  const activities = (facet?.activities ?? []).map((activity) => ({
+    id: activity.activityId.toString(),
+    dealId: activity.dealId.toString(),
+    actor: { id: activity.actorId.toString(), name: activity.actorName },
+    type: activity.type,
+    fromStage: activity.fromStage,
+    toStage: activity.toStage,
+    reason: activity.reason,
+    note: activity.note,
+    previousOwnerId: activity.previousOwnerId?.toString() ?? null,
+    newOwnerId: activity.newOwnerId?.toString() ?? null,
+    createdAt: activity.createdAt,
+    dealTitle: activity.dealTitle,
+    ownerSalesRepId: activity.ownerSalesRepId.toString(),
+    companyName: activity.companyName,
+  }))
+
+  return {
+    activities,
+    pagination: {
+      page: input.page,
+      pageSize: input.pageSize,
+      total,
+      totalPages: Math.ceil(total / input.pageSize),
+    },
+  }
 }
 
 export async function createDeal(
@@ -1096,10 +1248,15 @@ export async function listDealCollaboratorOptions(
 ): Promise<SalesRepOption[]> {
   const deal = await findManageableDeal(dealId, auth)
   const ownerSalesRepId = deal.ownerSalesRep.toString()
-  const users = await listSalesRepOptions()
-  return users.filter(
-    (user) => user.id.toLowerCase() !== ownerSalesRepId.toLowerCase(),
-  )
+  const [collaboratorIds, users] = await Promise.all([
+    DealCollaborator.distinct('salesRep', { deal: deal._id }),
+    listSalesRepOptions(),
+  ])
+  const excludedIds = new Set([
+    ownerSalesRepId.toLowerCase(),
+    ...collaboratorIds.map((id) => id.toString().toLowerCase()),
+  ])
+  return users.filter((user) => !excludedIds.has(user.id.toLowerCase()))
 }
 
 export async function addDealCollaborator(

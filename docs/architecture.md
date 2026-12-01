@@ -3,8 +3,8 @@
 ## Current components
 
 - **Frontend:** React, TypeScript, Vite, and Tailwind CSS. The authenticated
-  Dashboard, Companies, Deals, and Pipeline views are implemented. Past-due
-  alert navigation and display remain for the frontend phase.
+  Dashboard, Companies, Deals, Pipeline, Collaborators, Activity, and Reports
+  views are implemented, including past-due alert navigation and display.
 - **Backend:** Node.js and Express 5 with TypeScript. It exposes health,
   authentication, Company, Deal, collaborator, dashboard, and past-due alert
   REST endpoints.
@@ -51,6 +51,16 @@ transfer ownership, while Sales Reps cannot. Managers can access all companies,
 including archived companies. Sales Reps can access only their own active
 companies; inaccessible company IDs return 404.
 
+Company membership is available through
+`GET /api/companies/:companyId/collaborators`,
+`POST /api/companies/:companyId/collaborators`, and
+`DELETE /api/companies/:companyId/collaborators/:salesRepId`. Listing is
+available to users who can access the Company; only Managers and the Company
+owner can manage membership or retrieve the scoped eligible Sales Rep options
+from `GET /api/companies/:companyId/collaborator-options`. That response
+excludes the owner and current collaborators. Non-Managers cannot access
+archived Companies, including through collaboration endpoints.
+
 Archival is soft: only a Manager can set or clear `archivedAt`. It does not
 delete company data or cascade to other collections.
 
@@ -80,6 +90,11 @@ one Sales Rep, and stores a `VIEW` or `EDIT` permission. Owners and Managers
 manage membership; Managers have full access, VIEW collaborators can read, and
 EDIT collaborators can read and update ordinary business fields. Only Managers
 can transfer ownership, and only Deal owners or Managers can delete Deals.
+Deal membership is listed, added, and removed through the corresponding
+`/api/deals/:dealId/collaborators` routes. Only Managers and Deal owners can
+retrieve `GET /api/deals/:dealId/collaborator-options`; its safe Sales Rep
+results exclude the Deal owner and existing collaborators. The global
+`GET /api/users/sales-reps` directory remains Manager-only.
 Transferring ownership removes the new owner’s existing collaborator record in
 the same transaction and records an `OWNER_REASSIGNED` activity with the
 authenticated Manager and previous/new owners. Former owners receive no
@@ -94,6 +109,19 @@ permissions, including VIEW collaborators, and returns activities ordered by
 ascending `createdAt` with `_id` as the tie-breaker. Both responses explicitly
 serialize an allowlist of activity fields, and expose actor information only
 as `{ id, name }`.
+
+The Activity module uses `GET /api/deals/activity` for a paginated global
+history. Its aggregation applies the same Manager/owner/Deal-collaborator
+visibility stages before Deal title or ID filters, activity-type filtering,
+chronological ordering, counting, and pagination. Results are ordered by
+ascending activity timestamp and `_id`, and include only safe activity fields,
+the accessible Deal title and ID, its owner ID, and Company name. Company
+collaboration alone never grants activity access. The query accepts an optional
+event type, exact Deal ID, title search, page, and page size; page size is
+capped at 100.
+The frontend Activity navigation provides type and Deal title/ID filters,
+Load More pagination, and a link from each event to the existing Deal detail
+view.
 
 `GET /api/deals` is the server-side Deal discovery list. It supports
 case-insensitive substring search across Deal titles and Company names, filters
@@ -130,6 +158,13 @@ text that could be interpreted as a spreadsheet formula is prefixed safely.
 Decimal128 values are emitted as strings without JavaScript `Number`
 conversion. The CSV currently omits weighted values because no authoritative
 stage probability mapping or rounding rule has been supplied.
+
+The Reports navigation reuses `GET /api/dashboard` for the authorized open
+Deal count and `GET /api/deals/export.csv` for downloads; it does not duplicate
+Deal queries or generate CSV in the browser. The CSV response's content type,
+header, and optional filename are checked before download, and failed downloads
+can be retried. Weighted pipeline values remain explicitly pending until an
+authoritative stage probability map and rounding rules are supplied.
 
 `GET /api/dashboard` is an authenticated, read-only endpoint backed by a
 dedicated dashboard service. It reports the visible open Deal count and
@@ -201,8 +236,7 @@ transactional.
 Managers can reopen closed Deals by restoring the stored pre-closure stage;
 the reopening update and `DEAL_REOPENED` activity are transactional. Alerts
 are implemented as authenticated backend endpoints with owner-only persistent
-dismissal. The CSV export and bulk Deal operations are implemented; weighted-
-value export and dashboard weighting await authoritative probability and
-rounding rules. The dashboard frontend and minimal login integration are
-implemented; past-due alert navigation and display remain for the frontend
-phase.
+dismissal. The CSV export, Reports view, and bulk Deal operations are
+implemented; weighted-value export and dashboard weighting await authoritative
+probability and rounding rules. The Dashboard and past-due alert interfaces are
+implemented.

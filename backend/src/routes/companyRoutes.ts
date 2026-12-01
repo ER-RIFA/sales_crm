@@ -5,6 +5,7 @@ import {
   createCompanyRecord,
   getCompanyRecord,
   listCompanyCollaboratorRecords,
+  listCompanyCollaboratorOptionsRecord,
   listCompanyRecords,
   removeCompanyCollaboratorRecord,
   restoreCompanyRecord,
@@ -18,6 +19,11 @@ export const companyRoutes = Router()
 companyRoutes.post('/', authenticate, createCompanyRecord)
 companyRoutes.get('/', authenticate, listCompanyRecords)
 companyRoutes.get('/:companyId/collaborators', authenticate, listCompanyCollaboratorRecords)
+companyRoutes.get(
+  '/:companyId/collaborator-options',
+  authenticate,
+  listCompanyCollaboratorOptionsRecord,
+)
 companyRoutes.post('/:companyId/collaborators', authenticate, addCompanyCollaboratorRecord)
 companyRoutes.delete(
   '/:companyId/collaborators/:salesRepId',

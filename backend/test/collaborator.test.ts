@@ -6,6 +6,8 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import mongoose from 'mongoose'
 import request from 'supertest'
 
+type SupertestResponse = Awaited<ReturnType<ReturnType<typeof request>['get']>>
+
 const testJwtSecret = randomBytes(32).toString('hex')
 const testPassword = randomBytes(32).toString('base64url')
 
@@ -461,6 +463,66 @@ test('Collaborator lists are readable by resource readers but hidden from unrela
   assert.equal('email' in companyResponses[1].body.collaborators[0], false)
 })
 
+test('Company collaborator options are scoped to Managers and Company owners', async () => {
+  const manager = await createUser('MANAGER', 'company-options-manager@example.com')
+  const owner = await createUser('SALES_REP', 'company-options-owner@example.com')
+  const collaborator = await createUser('SALES_REP', 'company-options-collaborator@example.com')
+  const target = await createUser('SALES_REP', 'company-options-target@example.com')
+  const unrelated = await createUser('SALES_REP', 'company-options-unrelated@example.com')
+  const company = await createCompany(owner.id)
+  await addCompanyCollaborator(company.id, auth(owner), collaborator.id, 'VIEW')
+
+  const [ownerOptions, managerOptions, collaboratorOptions, unrelatedOptions] =
+    await Promise.all([
+      request(app)
+        .get(`/api/companies/${company.id}/collaborator-options`)
+        .set('Authorization', auth(owner)),
+      request(app)
+        .get(`/api/companies/${company.id}/collaborator-options`)
+        .set('Authorization', auth(manager)),
+      request(app)
+        .get(`/api/companies/${company.id}/collaborator-options`)
+        .set('Authorization', auth(collaborator)),
+      request(app)
+        .get(`/api/companies/${company.id}/collaborator-options`)
+        .set('Authorization', auth(unrelated)),
+    ])
+
+  for (const response of [ownerOptions, managerOptions]) {
+    assert.equal(response.status, 200)
+    assert.deepEqual(Object.keys(response.body).sort(), ['users'])
+    assert.deepEqual(
+      response.body.users.map((user: { id: string }) => user.id).sort(),
+      [target.id, unrelated.id].sort(),
+    )
+    for (const user of response.body.users) {
+      assert.deepEqual(Object.keys(user).sort(), ['email', 'id', 'name'])
+    }
+  }
+  assert.equal(collaboratorOptions.status, 403)
+  assert.equal(unrelatedOptions.status, 404)
+
+  await Company.updateOne(
+    { _id: company.id },
+    { $set: { archivedAt: new Date('2030-01-01T00:00:00.000Z') } },
+  )
+  const [archivedOwnerOptions, archivedManagerOptions, missingCompany] =
+    await Promise.all([
+      request(app)
+        .get(`/api/companies/${company.id}/collaborator-options`)
+        .set('Authorization', auth(owner)),
+      request(app)
+        .get(`/api/companies/${company.id}/collaborator-options`)
+        .set('Authorization', auth(manager)),
+      request(app)
+        .get('/api/companies/507f1f77bcf86cd799439011/collaborator-options')
+        .set('Authorization', auth(manager)),
+    ])
+  assert.equal(archivedOwnerOptions.status, 404)
+  assert.equal(archivedManagerOptions.status, 200)
+  assert.equal(missingCompany.status, 404)
+})
+
 test('Deal collaborator options are scoped to Managers and Deal owners', async () => {
   const manager = await createUser('MANAGER', 'deal-options-manager@example.com')
   const owner = await createUser('SALES_REP', 'deal-options-owner@example.com')
@@ -496,10 +558,14 @@ test('Deal collaborator options are scoped to Managers and Deal owners', async (
     assert.equal(response.status, 200)
     assert.deepEqual(
       response.body.users.map((user: { id: string }) => user.id).sort(),
-      [viewer.id, target.id, unrelated.id, companyOnly.id].sort(),
+      [target.id, unrelated.id, companyOnly.id].sort(),
     )
     assert.equal(
       response.body.users.some((user: { id: string }) => user.id === owner.id),
+      false,
+    )
+    assert.equal(
+      response.body.users.some((user: { id: string }) => user.id === viewer.id),
       false,
     )
     for (const user of response.body.users) {
@@ -695,7 +761,7 @@ test('Ownership transfer rolls back when collaborator cleanup fails', async () =
     throw new Error('test-only ownership save failure')
   }
 
-  let transferResponse: Awaited<ReturnType<typeof request>>
+  let transferResponse: SupertestResponse
   try {
     transferResponse = await request(app)
       .patch(`/api/companies/${company.id}`)
@@ -738,7 +804,7 @@ test('Deal deletion rolls back when collaborator cleanup fails', async () => {
     },
   })
 
-  let deletionResponse: Awaited<ReturnType<typeof request>>
+  let deletionResponse: SupertestResponse
   try {
     deletionResponse = await request(app)
       .delete(`/api/deals/${deal.id}`)

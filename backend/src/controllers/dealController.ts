@@ -13,6 +13,7 @@ import {
   getDeal,
   listDealCollaborators,
   listDealCollaboratorOptions,
+  listDealActivityFeed,
   listDealActivity,
   listDeals,
   removeDealCollaborator,
@@ -26,6 +27,7 @@ import {
   bulkReassignDealsSchema,
   createDealSchema,
   listDealsQuerySchema,
+  listDealActivityQuerySchema,
   reopenDealSchema,
   transitionDealStageSchema,
   updateDealSchema,
@@ -150,6 +152,22 @@ export async function listDealActivityRecords(
 ): Promise<void> {
   const activities = await listDealActivity(getDealId(request), getAuth(request))
   response.json({ activities })
+}
+
+export async function listDealActivityFeedRecords(
+  request: Request,
+  response: Response,
+): Promise<void> {
+  const parsed = listDealActivityQuerySchema.safeParse(request.query)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: 'Invalid Deal activity query.',
+      details: validationDetails(parsed.error.issues),
+    })
+    return
+  }
+
+  response.json(await listDealActivityFeed(parsed.data, getAuth(request)))
 }
 
 export async function updateDealRecord(request: Request, response: Response): Promise<void> {

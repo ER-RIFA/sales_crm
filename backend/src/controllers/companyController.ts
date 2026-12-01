@@ -6,6 +6,7 @@ import {
   createCompany,
   getCompany,
   listCompanyCollaborators,
+  listCompanyCollaboratorOptions,
   listCompanies,
   removeCompanyCollaborator,
   restoreCompany,
@@ -97,6 +98,14 @@ export async function listCompanyCollaboratorRecords(
 ): Promise<void> {
   const collaborators = await listCompanyCollaborators(getCompanyId(request), getAuth(request))
   response.json({ collaborators })
+}
+
+export async function listCompanyCollaboratorOptionsRecord(
+  request: Request,
+  response: Response,
+): Promise<void> {
+  const users = await listCompanyCollaboratorOptions(getCompanyId(request), getAuth(request))
+  response.json({ users })
 }
 
 export async function addCompanyCollaboratorRecord(

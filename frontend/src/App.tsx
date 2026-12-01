@@ -78,6 +78,41 @@ interface SafeDealListItem extends SafeDeal {
   companyName: string | null
 }
 
+type DealSelection = Pick<SafeDealListItem, 'id' | 'ownerSalesRepId' | 'companyName'>
+
+const DEAL_ACTIVITY_TYPES = [
+  'DEAL_CREATED',
+  'STAGE_CHANGED',
+  'STAGE_MOVED_BACK',
+  'DEAL_REOPENED',
+  'OWNER_REASSIGNED',
+  'NOTE_ADDED',
+] as const
+
+type DealActivityType = (typeof DEAL_ACTIVITY_TYPES)[number]
+
+interface SafeDealActivityListItem {
+  id: string
+  dealId: string
+  actor: { id: string; name: string | null }
+  type: DealActivityType
+  fromStage: DealRecordStage | null
+  toStage: DealRecordStage | null
+  reason: string | null
+  note: string | null
+  previousOwnerId: string | null
+  newOwnerId: string | null
+  createdAt: string
+  dealTitle: string
+  ownerSalesRepId: string
+  companyName: string | null
+}
+
+interface DealActivityResponse {
+  activities: SafeDealActivityListItem[]
+  pagination: DealsPagination
+}
+
 interface DealsPagination {
   page: number
   pageSize: number
@@ -121,6 +156,26 @@ interface DealsResponse {
   pagination: DealsPagination
 }
 
+interface BulkDealSuccess {
+  dealId: string
+  status: 'succeeded'
+  changed: boolean
+  deal: SafeDeal
+}
+
+interface BulkDealRejection {
+  dealId: string
+  status: 'rejected'
+  error: { statusCode: number; message: string }
+}
+
+type BulkDealItemResult = BulkDealSuccess | BulkDealRejection
+
+interface BulkDealResult {
+  results: BulkDealItemResult[]
+  summary: { successCount: number; rejectionCount: number }
+}
+
 interface DealResponse {
   deal: SafeDeal
 }
@@ -132,6 +187,15 @@ interface SafeDealCollaborator {
 
 interface DealCollaboratorsResponse {
   collaborators: SafeDealCollaborator[]
+}
+
+interface SafeCompanyCollaborator {
+  salesRepId: string
+  permission: 'VIEW' | 'EDIT'
+}
+
+interface CompanyCollaboratorsResponse {
+  collaborators: SafeCompanyCollaborator[]
 }
 
 interface DealCollaboratorResponse {
@@ -364,6 +428,11 @@ function isSalesRepOptionsResponse(value: unknown): value is SalesRepOptionsResp
   )
 }
 
+function hasUniqueSalesRepOptions(value: SalesRepOptionsResponse): boolean {
+  const ids = value.users.map((user) => user.id.toLowerCase())
+  return new Set(ids).size === ids.length
+}
+
 function isDealCollaboratorOptionsResponse(
   value: unknown,
   ownerSalesRepId: string,
@@ -371,7 +440,7 @@ function isDealCollaboratorOptionsResponse(
   if (!isSalesRepOptionsResponse(value)) return false
   const salesRepIds = value.users.map((salesRep) => salesRep.id.toLowerCase())
   return (
-    new Set(salesRepIds).size === salesRepIds.length &&
+    hasUniqueSalesRepOptions(value) &&
     !salesRepIds.includes(ownerSalesRepId.toLowerCase())
   )
 }
@@ -489,6 +558,86 @@ function isDealsResponse(value: unknown): value is DealsResponse {
   )
 }
 
+function isBulkDealResult(
+  value: unknown,
+  expectedDealIds: readonly string[],
+): value is BulkDealResult {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ['results', 'summary']) ||
+    !Array.isArray(value.results) ||
+    !isRecord(value.summary) ||
+    !hasExactKeys(value.summary, ['successCount', 'rejectionCount']) ||
+    typeof value.summary.successCount !== 'number' ||
+    !Number.isSafeInteger(value.summary.successCount) ||
+    typeof value.summary.rejectionCount !== 'number' ||
+    !Number.isSafeInteger(value.summary.rejectionCount)
+  ) {
+    return false
+  }
+
+  const expectedIds = new Set(expectedDealIds.map((dealId) => dealId.toLowerCase()))
+  if (expectedIds.size !== expectedDealIds.length) return false
+  const resultIds = new Set<string>()
+  let successCount = 0
+  let rejectionCount = 0
+
+  for (const result of value.results) {
+    if (
+      !isRecord(result) ||
+      typeof result.dealId !== 'string' ||
+      !/^[\da-f]{24}$/i.test(result.dealId) ||
+      !expectedIds.has(result.dealId.toLowerCase()) ||
+      resultIds.has(result.dealId.toLowerCase())
+    ) {
+      return false
+    }
+
+    resultIds.add(result.dealId.toLowerCase())
+    if (result.status === 'succeeded') {
+      if (
+        !hasExactKeys(result, ['dealId', 'status', 'changed', 'deal']) ||
+        typeof result.changed !== 'boolean' ||
+        !isSafeDeal(result.deal) ||
+        result.deal.id.toLowerCase() !== result.dealId.toLowerCase()
+      ) {
+        return false
+      }
+      successCount += 1
+    } else if (result.status === 'rejected') {
+      if (
+        !hasExactKeys(result, ['dealId', 'status', 'error']) ||
+        !isRecord(result.error) ||
+        !hasExactKeys(result.error, ['statusCode', 'message']) ||
+        typeof result.error.statusCode !== 'number' ||
+        !Number.isSafeInteger(result.error.statusCode) ||
+        result.error.statusCode < 400 ||
+        result.error.statusCode > 599 ||
+        typeof result.error.message !== 'string'
+      ) {
+        return false
+      }
+      rejectionCount += 1
+    } else {
+      return false
+    }
+  }
+
+  return (
+    resultIds.size === expectedIds.size &&
+    successCount === value.summary.successCount &&
+    rejectionCount === value.summary.rejectionCount
+  )
+}
+
+function uniqueDealIds(dealIds: readonly string[]): string[] {
+  const unique = new Map<string, string>()
+  for (const dealId of dealIds) {
+    unique.set(dealId.toLowerCase(), dealId)
+  }
+  return Array.from(unique.values())
+}
+
 function isDealResponse(value: unknown): value is DealResponse {
   return (
     isRecord(value) &&
@@ -497,7 +646,78 @@ function isDealResponse(value: unknown): value is DealResponse {
   )
 }
 
+function isSafeDealActivityListItem(value: unknown): value is SafeDealActivityListItem {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, [
+      'id',
+      'dealId',
+      'actor',
+      'type',
+      'fromStage',
+      'toStage',
+      'reason',
+      'note',
+      'previousOwnerId',
+      'newOwnerId',
+      'createdAt',
+      'dealTitle',
+      'ownerSalesRepId',
+      'companyName',
+    ]) &&
+    typeof value.id === 'string' &&
+    /^[\da-f]{24}$/i.test(value.id) &&
+    typeof value.dealId === 'string' &&
+    /^[\da-f]{24}$/i.test(value.dealId) &&
+    isRecord(value.actor) &&
+    hasExactKeys(value.actor, ['id', 'name']) &&
+    typeof value.actor.id === 'string' &&
+    /^[\da-f]{24}$/i.test(value.actor.id) &&
+    (typeof value.actor.name === 'string' || value.actor.name === null) &&
+    DEAL_ACTIVITY_TYPES.some((type) => type === value.type) &&
+    (value.fromStage === null || isDealRecordStage(value.fromStage)) &&
+    (value.toStage === null || isDealRecordStage(value.toStage)) &&
+    (typeof value.reason === 'string' || value.reason === null) &&
+    (typeof value.note === 'string' || value.note === null) &&
+    (value.previousOwnerId === null ||
+      (typeof value.previousOwnerId === 'string' &&
+        /^[\da-f]{24}$/i.test(value.previousOwnerId))) &&
+    (value.newOwnerId === null ||
+      (typeof value.newOwnerId === 'string' &&
+        /^[\da-f]{24}$/i.test(value.newOwnerId))) &&
+    typeof value.createdAt === 'string' &&
+    Number.isFinite(Date.parse(value.createdAt)) &&
+    typeof value.dealTitle === 'string' &&
+    value.dealTitle.length > 0 &&
+    typeof value.ownerSalesRepId === 'string' &&
+    /^[\da-f]{24}$/i.test(value.ownerSalesRepId) &&
+    (typeof value.companyName === 'string' || value.companyName === null)
+  )
+}
+
+function isDealActivityResponse(value: unknown): value is DealActivityResponse {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ['activities', 'pagination']) &&
+    Array.isArray(value.activities) &&
+    value.activities.every(isSafeDealActivityListItem) &&
+    isDealsPagination(value.pagination)
+  )
+}
+
 function isSafeDealCollaborator(value: unknown): value is SafeDealCollaborator {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ['salesRepId', 'permission']) &&
+    typeof value.salesRepId === 'string' &&
+    /^[\da-f]{24}$/i.test(value.salesRepId) &&
+    (value.permission === 'VIEW' || value.permission === 'EDIT')
+  )
+}
+
+function isSafeCompanyCollaborator(
+  value: unknown,
+): value is SafeCompanyCollaborator {
   return (
     isRecord(value) &&
     hasExactKeys(value, ['salesRepId', 'permission']) &&
@@ -524,6 +744,23 @@ function isDealCollaboratorsResponse(
   return new Set(collaboratorIds).size === collaboratorIds.length
 }
 
+function isCompanyCollaboratorsResponse(
+  value: unknown,
+): value is CompanyCollaboratorsResponse {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ['collaborators']) ||
+    !Array.isArray(value.collaborators) ||
+    !value.collaborators.every(isSafeCompanyCollaborator)
+  ) {
+    return false
+  }
+  const collaboratorIds = value.collaborators.map((item) =>
+    item.salesRepId.toLowerCase(),
+  )
+  return new Set(collaboratorIds).size === collaboratorIds.length
+}
+
 function isDealCollaboratorResponse(
   value: unknown,
 ): value is DealCollaboratorResponse {
@@ -531,6 +768,18 @@ function isDealCollaboratorResponse(
     isRecord(value) &&
     hasExactKeys(value, ['collaborator']) &&
     isSafeDealCollaborator(value.collaborator)
+  )
+}
+
+function isCompanyCollaboratorOptionsResponse(
+  value: unknown,
+  ownerSalesRepId: string,
+): value is SalesRepOptionsResponse {
+  if (!isSalesRepOptionsResponse(value)) return false
+  const salesRepIds = value.users.map((salesRep) => salesRep.id.toLowerCase())
+  return (
+    hasUniqueSalesRepOptions(value) &&
+    !salesRepIds.includes(ownerSalesRepId.toLowerCase())
   )
 }
 
@@ -1326,12 +1575,16 @@ interface CompaniesModuleProps {
   user: SafeUser
   sessionToken: string | null
   onSessionExpired: () => void
+  initialCompanyId: string | null
+  onInitialCompanyHandled: () => void
 }
 
 function CompaniesModule({
   user,
   sessionToken,
   onSessionExpired,
+  initialCompanyId,
+  onInitialCompanyHandled,
 }: CompaniesModuleProps) {
   const isManager = user.role === 'MANAGER'
   const [companies, setCompanies] = useState<CompanyRecord[] | null>(null)
@@ -1473,6 +1726,12 @@ function CompaniesModule({
       controller.abort()
     }
   }, [sessionToken, listRetry, onSessionExpired])
+
+  useEffect(() => {
+    if (!initialCompanyId) return
+    selectCompany(initialCompanyId)
+    onInitialCompanyHandled()
+  }, [initialCompanyId, onInitialCompanyHandled])
 
   useEffect(() => {
     if ((!creationOpen && !companyEditOpen) || !isManager) {
@@ -3135,11 +3394,21 @@ interface DealsModuleProps {
   sessionToken: string | null
   onSessionExpired: () => void
   view: 'deals' | 'pipeline'
+  initialDeal: DealSelection | null
+  onInitialDealHandled: () => void
 }
 
-function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModuleProps) {
+function DealsModule({
+  user,
+  sessionToken,
+  onSessionExpired,
+  view,
+  initialDeal,
+  onInitialDealHandled,
+}: DealsModuleProps) {
   const isManager = user.role === 'MANAGER'
   const [deals, setDeals] = useState<SafeDealListItem[] | null>(null)
+  const [dealsQueryKey, setDealsQueryKey] = useState('')
   const [pagination, setPagination] = useState<DealsPagination | null>(null)
   const [dealsLoading, setDealsLoading] = useState(true)
   const [dealsError, setDealsError] = useState('')
@@ -3157,6 +3426,18 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
   const [page, setPage] = useState(1)
   const pageSize = 25
+  const [bulkSelection, setBulkSelection] = useState<{
+    queryKey: string
+    dealIds: string[]
+  }>({ queryKey: '', dealIds: [] })
+  const [bulkOwnerSalesRepId, setBulkOwnerSalesRepId] = useState('')
+  const [bulkStageTarget, setBulkStageTarget] = useState<DealRecordStage | ''>('')
+  const [bulkActionPending, setBulkActionPending] = useState(false)
+  const [bulkActionError, setBulkActionError] = useState('')
+  const [bulkActionResult, setBulkActionResult] = useState<{
+    queryKey: string
+    result: BulkDealResult
+  } | null>(null)
   const [knownOwnerIds, setKnownOwnerIds] = useState<string[]>([])
   const [selectedDealId, setSelectedDealId] = useState<string | null>(null)
   const [selectedDealOwnerId, setSelectedDealOwnerId] = useState<string | null>(null)
@@ -3235,11 +3516,14 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
     useRef<AbortController | null>(null)
   const dealCollaboratorActionControllerRef =
     useRef<AbortController | null>(null)
+  const bulkActionControllerRef = useRef<AbortController | null>(null)
+  const bulkActionPendingRef = useRef(false)
   const pipelineRequestControllersRef = useRef<
     Partial<Record<DealRecordStage, AbortController>>
   >({})
   const pipelineFilterQueryRef = useRef('')
   const pipelineSessionExpiredRef = useRef(false)
+  const bulkSelectionQueryKeyRef = useRef('')
   const dealCollaboratorsHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const selectedDealIdRef = useRef(selectedDealId)
   selectedDealIdRef.current = selectedDealId
@@ -3263,6 +3547,180 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
   if (stageFilter) query.set('stage', stageFilter)
   if (ownerFilter) query.set('ownerSalesRepId', ownerFilter)
   const queryString = query.toString()
+  const dealsResponseQueryKey = `${user.id}:${queryString}`
+  const bulkSelectionQueryKey = `${user.id}:${view}:${queryString}`
+  bulkSelectionQueryKeyRef.current = bulkSelectionQueryKey
+  const hasCurrentDealPage =
+    view === 'deals' &&
+    !dealsLoading &&
+    !dealsError &&
+    dealsQueryKey === dealsResponseQueryKey &&
+    deals !== null
+  const currentSelectedDealIds =
+    hasCurrentDealPage && bulkSelection.queryKey === bulkSelectionQueryKey
+      ? uniqueDealIds(
+          bulkSelection.dealIds.filter((dealId) =>
+            deals?.some(
+              (deal) => deal.id.toLowerCase() === dealId.toLowerCase(),
+            ) ?? false,
+          ),
+        )
+      : []
+  const currentSelectedDeals =
+    deals?.filter((deal) =>
+      currentSelectedDealIds.some(
+        (selectedDealId) => selectedDealId.toLowerCase() === deal.id.toLowerCase(),
+      ),
+    ) ?? []
+  const selectedDealIdSet = new Set(
+    currentSelectedDealIds.map((dealId) => dealId.toLowerCase()),
+  )
+  const allVisibleDealsSelected = Boolean(
+    hasCurrentDealPage &&
+    (deals?.length ?? 0) > 0 &&
+    currentSelectedDeals.length === deals?.length,
+  )
+  const commonForwardBulkStages =
+    currentSelectedDeals.length > 0
+      ? DEAL_STAGE_VALUES.filter((targetStage) =>
+          currentSelectedDeals.every((deal) =>
+            DEAL_STAGE_TRANSITIONS[deal.stage].some(
+              (transition) =>
+                transition.stage === targetStage && !transition.reasonRequired,
+            ),
+          ),
+        )
+      : []
+  const currentBulkActionResult =
+    bulkActionResult?.queryKey === bulkSelectionQueryKey
+      ? bulkActionResult.result
+      : null
+
+  useEffect(() => {
+    setBulkSelection({ queryKey: bulkSelectionQueryKey, dealIds: [] })
+    setBulkActionResult(null)
+    setBulkActionError('')
+    setBulkStageTarget('')
+  }, [bulkSelectionQueryKey])
+
+  async function runBulkOperation(
+    kind: 'reassign' | 'stage',
+    target: string,
+  ): Promise<void> {
+    if (
+      bulkActionPendingRef.current ||
+      !hasCurrentDealPage ||
+      currentSelectedDealIds.length === 0 ||
+      bulkSelection.queryKey !== bulkSelectionQueryKey
+    ) {
+      return
+    }
+
+    if (kind === 'reassign' && user.role !== 'MANAGER') return
+    if (
+      kind === 'stage' &&
+      !DEAL_STAGE_VALUES.some(
+        (stage) => stage === target && commonForwardBulkStages.includes(stage),
+      )
+    ) {
+      return
+    }
+    if (!sessionToken) {
+      setBulkActionError('Your session is unavailable. Sign in again to continue.')
+      return
+    }
+
+    const dealIds = currentSelectedDealIds
+    const targetSalesRep =
+      kind === 'reassign'
+        ? salesRepOptions?.find(
+            (salesRep) => salesRep.id.toLowerCase() === target.toLowerCase(),
+          )
+        : undefined
+    if (kind === 'reassign' && !targetSalesRep) return
+
+    const confirmation =
+      kind === 'reassign'
+        ? `Reassign ${dealIds.length} selected Deal${dealIds.length === 1 ? '' : 's'} to ${targetSalesRep?.name}?`
+        : `Advance ${dealIds.length} selected Deal${dealIds.length === 1 ? '' : 's'} to ${target}?${target === 'WON' || target === 'LOST' ? ` This will close them as ${target}.` : ''}`
+    if (!window.confirm(confirmation)) return
+
+    const controller = new AbortController()
+    bulkActionControllerRef.current = controller
+    bulkActionPendingRef.current = true
+    setBulkActionPending(true)
+    setBulkActionError('')
+    setBulkActionResult(null)
+
+    try {
+      const payload = await requestJson(
+        kind === 'reassign' ? '/deals/bulk/reassign' : '/deals/bulk/stage',
+        {
+          method: 'POST',
+          token: sessionToken ?? undefined,
+          body:
+            kind === 'reassign'
+              ? { dealIds, ownerSalesRepId: target }
+              : { dealIds, stage: target },
+          signal: controller.signal,
+        },
+      )
+      if (!isBulkDealResult(payload, dealIds)) {
+        throw new Error('The server returned an unexpected bulk Deal response.')
+      }
+      const resultsMatchRequestedOperation = payload.results.every((result) => {
+        if (result.status === 'rejected') return true
+        return kind === 'reassign'
+          ? result.deal.ownerSalesRepId.toLowerCase() === target.toLowerCase()
+          : result.deal.stage === target
+      })
+      if (!resultsMatchRequestedOperation) {
+        throw new Error('The server returned a bulk Deal result that did not match the requested operation.')
+      }
+      if (controller.signal.aborted || bulkActionControllerRef.current !== controller) {
+        return
+      }
+
+      if (bulkSelectionQueryKeyRef.current === bulkSelectionQueryKey) {
+        setBulkActionResult({ queryKey: bulkSelectionQueryKey, result: payload })
+        const rejectedIds = payload.results
+          .filter((result) => result.status === 'rejected')
+          .map((result) => result.dealId)
+        setBulkSelection({
+          queryKey: bulkSelectionQueryKey,
+          dealIds: rejectedIds,
+        })
+      }
+      setDealsQueryKey('')
+      setListRetry((attempt) => attempt + 1)
+      setPipelineRetry((attempt) => attempt + 1)
+    } catch (error) {
+      if (controller.signal.aborted || bulkActionControllerRef.current !== controller) {
+        return
+      }
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+        return
+      }
+      setDealsQueryKey('')
+      setListRetry((attempt) => attempt + 1)
+      setPipelineRetry((attempt) => attempt + 1)
+      if (bulkSelectionQueryKeyRef.current !== bulkSelectionQueryKey) return
+      setBulkActionError(
+        getDealRequestErrorMessage(
+          error,
+          `Unable to ${kind === 'reassign' ? 'reassign' : 'advance'} the selected Deals. Check your connection and try again.`,
+        ),
+      )
+    } finally {
+      if (bulkActionControllerRef.current === controller) {
+        bulkActionControllerRef.current = null
+        bulkActionPendingRef.current = false
+        setBulkActionPending(false)
+      }
+    }
+  }
+
   const pipelineFilterQuery = new URLSearchParams({
     sortBy,
     sortOrder,
@@ -3460,6 +3918,17 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
 
   useEffect(() => {
     return () => {
+      const controller = bulkActionControllerRef.current
+      controller?.abort()
+      if (bulkActionControllerRef.current === controller) {
+        bulkActionControllerRef.current = null
+      }
+      bulkActionPendingRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
       dealCollaboratorControllerRef.current?.abort()
       dealCollaboratorOptionsControllerRef.current?.abort()
       dealCollaboratorActionControllerRef.current?.abort()
@@ -3591,7 +4060,10 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
           token: sessionToken,
           signal: controller.signal,
         })
-        if (!isSalesRepOptionsResponse(payload)) {
+        if (
+          !isSalesRepOptionsResponse(payload) ||
+          !hasUniqueSalesRepOptions(payload)
+        ) {
           throw new Error('The server returned an unexpected Sales Rep options response.')
         }
         if (active) setSalesRepOptions(payload.users)
@@ -3619,9 +4091,11 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
 
   useEffect(() => {
     if (view === 'pipeline') return
+    setDealsQueryKey('')
     if (!sessionToken) {
       setDealsLoading(false)
       setDealsError('Your session is unavailable. Sign in again to continue.')
+      setDealsQueryKey('')
       return
     }
 
@@ -3635,11 +4109,17 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
           token: sessionToken,
           signal: controller.signal,
         })
-        if (!isDealsResponse(payload)) {
+        if (
+          !isDealsResponse(payload) ||
+          payload.pagination.page !== page ||
+          payload.pagination.pageSize !== pageSize ||
+          payload.deals.length > pageSize
+        ) {
           throw new Error('The server returned an unexpected Deals response.')
         }
         if (active && !controller.signal.aborted) {
           setDeals(payload.deals)
+          setDealsQueryKey(dealsResponseQueryKey)
           setPagination(payload.pagination)
           setKnownOwnerIds((current) =>
             Array.from(
@@ -3653,6 +4133,7 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
       } catch (error) {
         if (!active || controller.signal.aborted) return
         if (error instanceof ApiError && error.status === 401) {
+          setDealsQueryKey('')
           onSessionExpired()
           return
         }
@@ -3670,7 +4151,15 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
       active = false
       controller.abort()
     }
-  }, [view, sessionToken, queryString, listRetry, onSessionExpired])
+  }, [
+    view,
+    sessionToken,
+    queryString,
+    page,
+    dealsResponseQueryKey,
+    listRetry,
+    onSessionExpired,
+  ])
 
   useEffect(() => {
     if (!selectedDealId) return
@@ -4225,7 +4714,7 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
     }
   }
 
-  function selectDeal(deal: SafeDealListItem) {
+  function selectDeal(deal: DealSelection) {
     restoreDealListIdRef.current = null
     dealCollaboratorControllerRef.current?.abort()
     dealCollaboratorControllerRef.current = null
@@ -4253,6 +4742,12 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
     setLifecycleSuccess('')
     setSelectedDealId(deal.id)
   }
+
+  useEffect(() => {
+    if (view !== 'deals' || !initialDeal) return
+    selectDeal(initialDeal)
+    onInitialDealHandled()
+  }, [view, initialDeal, onInitialDealHandled])
 
   function returnToDealsList() {
     if (
@@ -4298,6 +4793,7 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
 
   function retryDeals() {
     setDealsError('')
+    setDealsQueryKey('')
     setListRetry((attempt) => attempt + 1)
   }
 
@@ -6103,7 +6599,7 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
         <button
           aria-expanded={dealFormMode === 'create'}
           className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:opacity-60"
-          disabled={dealFormPending}
+          disabled={dealFormPending || bulkActionPending}
           onClick={dealFormMode === 'create' ? closeDealForm : openCreateDeal}
           ref={createDealButtonRef}
           type="button"
@@ -6154,6 +6650,7 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
             </label>
             <input
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+              disabled={bulkActionPending}
               id="deal-search"
               onChange={(event) => setSearchInput(event.target.value)}
               placeholder="Title or Company"
@@ -6163,6 +6660,7 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
           </div>
           <button
             className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100"
+            disabled={bulkActionPending}
             type="submit"
           >
             Search
@@ -6176,6 +6674,7 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
             </label>
             <select
               className="mt-1 min-w-44 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+              disabled={bulkActionPending}
               id="deal-company-filter"
               onChange={(event) => {
                 setCompanyFilter(event.target.value)
@@ -6201,6 +6700,7 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
               </label>
               <select
                 className="mt-1 min-w-40 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                disabled={bulkActionPending}
                 id="deal-stage-filter"
                 onChange={(event) => {
                   setStageFilter(event.target.value)
@@ -6224,6 +6724,7 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
             </label>
             <select
               className="mt-1 min-w-44 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+              disabled={bulkActionPending}
               id="deal-owner-filter"
               onChange={(event) => {
                 setOwnerFilter(event.target.value)
@@ -6254,6 +6755,7 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
             </label>
             <select
               className="mt-1 min-w-44 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+              disabled={bulkActionPending}
               id="deal-sort-by"
               onChange={(event) => {
                 setSortBy(event.target.value as DealSortBy)
@@ -6275,6 +6777,7 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
             </label>
             <select
               className="mt-1 min-w-32 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
+              disabled={bulkActionPending}
               id="deal-sort-order"
               onChange={(event) => {
                 setSortOrder(event.target.value as 'asc' | 'desc')
@@ -6537,51 +7040,334 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
               {pagination.total.toLocaleString()} total Deals
             </p>
           )}
+          {view === 'deals' && (
+            <section
+              aria-labelledby="bulk-deal-actions-heading"
+              className="mb-5 space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2
+                    className="text-base font-semibold text-slate-900"
+                    id="bulk-deal-actions-heading"
+                  >
+                    Bulk Deal actions
+                  </h2>
+                  <p aria-live="polite" className="mt-1 text-sm text-slate-600" role="status">
+                    {currentSelectedDealIds.length} Deal
+                    {currentSelectedDealIds.length === 1 ? '' : 's'} selected on
+                    this page.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700">
+                    <input
+                      aria-label="Select all Deals on this page"
+                      checked={allVisibleDealsSelected}
+                      className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-500"
+                      disabled={
+                        !hasCurrentDealPage ||
+                        (deals?.length ?? 0) === 0 ||
+                        bulkActionPending
+                      }
+                      onChange={() => {
+                        if (!deals || !hasCurrentDealPage) return
+                        const visibleIds = new Set(
+                          deals.map((deal) => deal.id.toLowerCase()),
+                        )
+                        const nextIds = allVisibleDealsSelected
+                          ? currentSelectedDealIds.filter(
+                              (dealId) => !visibleIds.has(dealId.toLowerCase()),
+                            )
+                          : uniqueDealIds([
+                              ...currentSelectedDealIds,
+                              ...deals.map((deal) => deal.id),
+                            ])
+                        setBulkSelection({
+                          queryKey: bulkSelectionQueryKey,
+                          dealIds: nextIds,
+                        })
+                        setBulkActionError('')
+                        setBulkActionResult(null)
+                        setBulkStageTarget('')
+                      }}
+                      type="checkbox"
+                    />
+                    Select all visible
+                  </label>
+                  <button
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={currentSelectedDealIds.length === 0 || bulkActionPending}
+                    onClick={() => {
+                      setBulkSelection({
+                        queryKey: bulkSelectionQueryKey,
+                        dealIds: [],
+                      })
+                      setBulkStageTarget('')
+                      setBulkActionError('')
+                      setBulkActionResult(null)
+                    }}
+                    type="button"
+                  >
+                    Clear selection
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-end">
+                {isManager && (
+                  <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-end">
+                    <div className="min-w-[14rem] flex-1">
+                      <label
+                        className="block text-sm font-medium text-slate-700"
+                        htmlFor="bulk-deal-owner"
+                      >
+                        Reassign selected Deals to
+                      </label>
+                      <select
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+                        disabled={
+                          currentSelectedDealIds.length === 0 ||
+                          !hasCurrentDealPage ||
+                          salesRepOptionsLoading ||
+                          !salesRepOptions?.length ||
+                          bulkActionPending
+                        }
+                        id="bulk-deal-owner"
+                        onChange={(event) => setBulkOwnerSalesRepId(event.target.value)}
+                        value={bulkOwnerSalesRepId}
+                      >
+                        <option value="">Select a Sales Rep</option>
+                        {salesRepOptions?.map((salesRep) => (
+                          <option key={salesRep.id} value={salesRep.id}>
+                            {salesRep.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:opacity-50"
+                      disabled={
+                        currentSelectedDealIds.length === 0 ||
+                        !bulkOwnerSalesRepId ||
+                        !salesRepOptions?.some(
+                          (salesRep) => salesRep.id === bulkOwnerSalesRepId,
+                        ) ||
+                        bulkActionPending
+                      }
+                      onClick={() =>
+                        void runBulkOperation('reassign', bulkOwnerSalesRepId)
+                      }
+                      type="button"
+                    >
+                      {bulkActionPending ? 'Processing…' : 'Reassign Deals'}
+                    </button>
+                    {salesRepOptions?.length === 0 && (
+                      <p className="text-sm text-slate-600">
+                        No Sales Rep accounts are available to assign.
+                      </p>
+                    )}
+                  </div>
+                )}
+                <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-end">
+                  <div className="min-w-[14rem] flex-1">
+                    <label
+                      className="block text-sm font-medium text-slate-700"
+                      htmlFor="bulk-deal-stage"
+                    >
+                      Advance selected Deals to
+                    </label>
+                    <select
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={
+                        currentSelectedDealIds.length === 0 ||
+                        commonForwardBulkStages.length === 0 ||
+                        bulkActionPending
+                      }
+                      id="bulk-deal-stage"
+                      onChange={(event) => {
+                        const nextStage = DEAL_STAGE_VALUES.find(
+                          (stage) => stage === event.target.value,
+                        )
+                        setBulkStageTarget(
+                          nextStage &&
+                            commonForwardBulkStages.some(
+                              (stage) => stage === nextStage,
+                            )
+                            ? nextStage
+                            : '',
+                        )
+                      }}
+                      value={
+                        commonForwardBulkStages.some(
+                          (stage) => stage === bulkStageTarget,
+                        )
+                          ? bulkStageTarget
+                          : ''
+                      }
+                    >
+                      <option value="">Select a valid forward stage</option>
+                      {commonForwardBulkStages.map((stage) => (
+                        <option key={stage} value={stage}>{stage}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    className="rounded-lg bg-slate-800 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-900 focus:outline-none focus:ring-4 focus:ring-slate-300 disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={
+                      currentSelectedDealIds.length === 0 ||
+                      !commonForwardBulkStages.some(
+                        (stage) => stage === bulkStageTarget,
+                      ) ||
+                      bulkActionPending
+                    }
+                    onClick={() =>
+                      void runBulkOperation('stage', bulkStageTarget)
+                    }
+                    type="button"
+                  >
+                    {bulkActionPending ? 'Processing…' : 'Advance stage'}
+                  </button>
+                </div>
+              </div>
+              {currentSelectedDeals.length > 0 &&
+                commonForwardBulkStages.length === 0 && (
+                  <p className="text-sm text-slate-600">
+                    The selected Deals do not share a valid forward stage. Select
+                    Deals that can all advance to the same stage; closed Deals
+                    cannot be advanced.
+                  </p>
+                )}
+
+              {bulkActionPending && (
+                <p aria-live="polite" className="text-sm text-slate-600" role="status">
+                  Processing the selected Deals…
+                </p>
+              )}
+              {bulkActionError && (
+                <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800" role="alert">
+                  {bulkActionError}
+                </p>
+              )}
+              {currentBulkActionResult && (
+                <div
+                  aria-live="polite"
+                  className={
+                    currentBulkActionResult.summary.rejectionCount > 0
+                      ? 'rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900'
+                      : 'rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900'
+                  }
+                  role={
+                    currentBulkActionResult.summary.rejectionCount > 0
+                      ? 'alert'
+                      : 'status'
+                  }
+                >
+                  <p className="font-semibold">
+                    {currentBulkActionResult.summary.successCount} succeeded;{' '}
+                    {currentBulkActionResult.summary.rejectionCount} failed.
+                    {currentBulkActionResult.summary.rejectionCount > 0 &&
+                      ' Failed Deals remain selected.'}
+                  </p>
+                  <ul className="mt-2 space-y-1">
+                    {currentBulkActionResult.results.map((result) => {
+                      const dealTitle =
+                        deals?.find(
+                          (deal) =>
+                            deal.id.toLowerCase() === result.dealId.toLowerCase(),
+                        )?.title ?? `Deal ${result.dealId}`
+                      return (
+                        <li key={result.dealId}>
+                          <span className="font-medium">{dealTitle}:</span>{' '}
+                          {result.status === 'succeeded'
+                            ? result.changed
+                              ? 'Completed successfully.'
+                              : 'No change was needed.'
+                            : result.error.message}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
           {deals && deals.length > 0 && (
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
               <ul className="divide-y divide-slate-100">
                 {deals.map((deal) => (
                   <li className="p-4 sm:p-5" key={deal.id}>
-                    <button
-                      aria-label={`View details for ${deal.title}`}
-                      className="w-full rounded-lg text-left focus:outline-none focus:ring-4 focus:ring-blue-100"
-                      onClick={() => selectDeal(deal)}
-                      ref={(element) => {
-                        if (element) dealListButtonRefs.current.set(deal.id, element)
-                        else dealListButtonRefs.current.delete(deal.id)
-                      }}
-                      type="button"
-                    >
-                      <span className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                        <span className="min-w-0">
-                          <span className="block truncate text-base font-semibold text-slate-900">
-                            {deal.title}
+                    <div className="flex items-start gap-3">
+                      {view === 'deals' && (
+                        <input
+                          aria-label={`Select Deal ${deal.title}`}
+                          checked={selectedDealIdSet.has(deal.id.toLowerCase())}
+                          className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 text-blue-700 focus:ring-blue-500"
+                          disabled={!hasCurrentDealPage || bulkActionPending}
+                          onChange={(event) => {
+                            setBulkSelection((current) => {
+                              const selectedIds =
+                                current.queryKey === bulkSelectionQueryKey
+                                  ? current.dealIds
+                                  : []
+                              const nextIds = selectedIds.filter(
+                                (dealId) =>
+                                  dealId.toLowerCase() !== deal.id.toLowerCase(),
+                              )
+                              if (event.target.checked) nextIds.push(deal.id)
+                              return {
+                                queryKey: bulkSelectionQueryKey,
+                                dealIds: uniqueDealIds(nextIds),
+                              }
+                            })
+                            setBulkActionError('')
+                            setBulkActionResult(null)
+                            setBulkStageTarget('')
+                          }}
+                          type="checkbox"
+                        />
+                      )}
+                      <button
+                        aria-label={`View details for ${deal.title}`}
+                        className="w-full min-w-0 rounded-lg text-left focus:outline-none focus:ring-4 focus:ring-blue-100"
+                        onClick={() => selectDeal(deal)}
+                        ref={(element) => {
+                          if (element) dealListButtonRefs.current.set(deal.id, element)
+                          else dealListButtonRefs.current.delete(deal.id)
+                        }}
+                        type="button"
+                      >
+                        <span className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                          <span className="min-w-0">
+                            <span className="block truncate text-base font-semibold text-slate-900">
+                              {deal.title}
+                            </span>
+                            <span className="mt-1 block truncate text-sm text-slate-600">
+                              {deal.companyName ?? 'Company unavailable'}
+                            </span>
                           </span>
-                          <span className="mt-1 block truncate text-sm text-slate-600">
-                            {deal.companyName ?? 'Company unavailable'}
+                          <span className="shrink-0 text-sm font-semibold text-slate-800">
+                            ${deal.value}
                           </span>
                         </span>
-                        <span className="shrink-0 text-sm font-semibold text-slate-800">
-                          ${deal.value}
+                        <span className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-slate-500">
+                          <span>Stage: {deal.stage}</span>
+                          <span>
+                            Expected close:{' '}
+                            <time dateTime={deal.expectedCloseDate}>
+                              {formatExpectedCloseDate(deal.expectedCloseDate)} UTC
+                            </time>
+                          </span>
+                          <span>Owner ID: {deal.ownerSalesRepId}</span>
+                          <span>
+                            Updated:{' '}
+                            <time dateTime={deal.updatedAt}>
+                              {formatCompanyDate(deal.updatedAt)}
+                            </time>
+                          </span>
                         </span>
-                      </span>
-                      <span className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-slate-500">
-                        <span>Stage: {deal.stage}</span>
-                        <span>
-                          Expected close:{' '}
-                          <time dateTime={deal.expectedCloseDate}>
-                            {formatExpectedCloseDate(deal.expectedCloseDate)} UTC
-                          </time>
-                        </span>
-                        <span>Owner ID: {deal.ownerSalesRepId}</span>
-                        <span>
-                          Updated:{' '}
-                          <time dateTime={deal.updatedAt}>
-                            {formatCompanyDate(deal.updatedAt)}
-                          </time>
-                        </span>
-                      </span>
-                    </button>
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -6589,7 +7375,7 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
                 <div className="flex items-center gap-3">
                   <button
                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
-                    disabled={page <= 1 || dealsLoading}
+                    disabled={page <= 1 || dealsLoading || bulkActionPending}
                     onClick={() =>
                       setPage((current) => Math.max(1, current - 1))
                     }
@@ -6605,6 +7391,7 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
                     disabled={
                       dealsLoading ||
+                      bulkActionPending ||
                       !pagination ||
                       pagination.page >= pagination.totalPages
                     }
@@ -6641,6 +7428,1797 @@ function DealsModule({ user, sessionToken, onSessionExpired, view }: DealsModule
   )
 }
 
+type CollaboratorListState =
+  | { status: 'loading' }
+  | { status: 'loaded'; collaborators: SafeDealCollaborator[] }
+  | { status: 'error'; message: string }
+
+type CollaboratorOptionsState =
+  | { status: 'loading' }
+  | { status: 'loaded'; users: SalesRepOption[] }
+  | { status: 'error'; message: string }
+
+interface CollaboratorResourceCardBaseProps {
+  user: SafeUser
+  sessionToken: string | null
+  salesRepDirectory: SalesRepOption[] | null
+  onSessionExpired: () => void
+  onOpenCompany: (companyId: string) => void
+  onOpenDeal: (deal: SafeDealListItem) => void
+  onResourceUnavailable: (kind: 'company' | 'deal', resourceId: string) => void
+}
+
+type CollaboratorResourceCardProps = CollaboratorResourceCardBaseProps &
+  (
+    | { kind: 'company'; resource: CompanyRecord }
+    | { kind: 'deal'; resource: SafeDealListItem }
+  )
+
+function collaboratorRequestError(
+  error: unknown,
+  kind: 'company' | 'deal',
+  action: 'list' | 'options' | 'add' | 'remove',
+): string {
+  if (error instanceof ApiError) {
+    if (error.status === 403) {
+      return action === 'list'
+        ? 'You no longer have permission to view this collaborator list.'
+        : 'Only Managers and resource owners can manage collaborators.'
+    }
+    if (error.status === 404) {
+      return `This ${kind === 'company' ? 'Company' : 'Deal'} is no longer available to you.`
+    }
+    if (error.status === 409 && action === 'add') {
+      return 'This Sales Rep is already a collaborator or owns this resource. Refresh the list and try again.'
+    }
+  }
+  return getNetworkErrorMessage(
+    error,
+    action === 'list'
+      ? 'Unable to load collaborators. Check your connection and try again.'
+      : action === 'options'
+        ? 'Unable to load eligible Sales Reps. Check your connection and try again.'
+        : action === 'add'
+          ? 'Unable to add this collaborator. Check your connection and try again.'
+          : 'Unable to remove this collaborator. Check your connection and try again.',
+  )
+}
+
+function resourceIsUnavailable(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.status === 403 || error.status === 404)
+  )
+}
+
+function CollaboratorResourceCard(props: CollaboratorResourceCardProps) {
+  const { kind, resource, user, sessionToken, salesRepDirectory, onSessionExpired } =
+    props
+  const resourceId = resource.id
+  const ownerSalesRepId = resource.ownerSalesRepId
+  const isManager = user.role === 'MANAGER'
+  const canManage = isManager || user.id.toLowerCase() === ownerSalesRepId.toLowerCase()
+  const [collaboratorList, setCollaboratorList] =
+    useState<CollaboratorListState>({ status: 'loading' })
+  const [listRetry, setListRetry] = useState(0)
+  const [optionsState, setOptionsState] =
+    useState<CollaboratorOptionsState>({ status: 'loading' })
+  const [optionsRetry, setOptionsRetry] = useState(0)
+  const [addOpen, setAddOpen] = useState(false)
+  const [selectedSalesRepId, setSelectedSalesRepId] = useState('')
+  const [newPermission, setNewPermission] = useState<'VIEW' | 'EDIT'>('VIEW')
+  const [pendingAction, setPendingAction] = useState<string | null>(null)
+  const [actionError, setActionError] = useState('')
+  const [actionSuccess, setActionSuccess] = useState('')
+  const resourceHeadingRef = useRef<HTMLHeadingElement | null>(null)
+  const addToggleRef = useRef<HTMLButtonElement | null>(null)
+  const restoreAddFocusRef = useRef(false)
+  const actionControllerRef = useRef<AbortController | null>(null)
+
+  const displayName =
+    kind === 'company' ? resource.name : resource.title
+  const ownerOption = salesRepDirectory?.find(
+    (option) => option.id.toLowerCase() === ownerSalesRepId.toLowerCase(),
+  )
+  const ownerIsCurrentUser =
+    user.id.toLowerCase() === ownerSalesRepId.toLowerCase()
+  const ownerName =
+    ownerOption?.name ??
+    (ownerIsCurrentUser ? user.name : `Sales Rep (${ownerSalesRepId})`)
+  const ownerEmail = ownerOption?.email ?? (ownerIsCurrentUser ? user.email : null)
+  const currentCollaborators =
+    collaboratorList.status === 'loaded'
+      ? collaboratorList.collaborators.filter(
+          (collaborator) =>
+            collaborator.salesRepId.toLowerCase() !== ownerSalesRepId.toLowerCase(),
+        )
+      : []
+  const currentCollaboratorIds = new Set(
+    currentCollaborators.map((collaborator) => collaborator.salesRepId.toLowerCase()),
+  )
+  const eligibleUsers =
+    optionsState.status === 'loaded'
+      ? optionsState.users.filter(
+          (option) =>
+            option.id.toLowerCase() !== ownerSalesRepId.toLowerCase() &&
+            !currentCollaboratorIds.has(option.id.toLowerCase()),
+        )
+      : []
+
+  useEffect(() => {
+    if (
+      collaboratorList.status !== 'loaded' ||
+      optionsState.status !== 'loaded'
+    ) {
+      return
+    }
+    const availableUsers = optionsState.users.filter(
+      (option) =>
+        option.id.toLowerCase() !== ownerSalesRepId.toLowerCase() &&
+        !collaboratorList.collaborators.some(
+          (collaborator) =>
+            collaborator.salesRepId.toLowerCase() === option.id.toLowerCase(),
+        ),
+    )
+    setSelectedSalesRepId((current) =>
+      availableUsers.some((option) => option.id === current)
+        ? current
+        : availableUsers[0]?.id ?? '',
+    )
+  }, [collaboratorList, optionsState, ownerSalesRepId])
+
+  useEffect(() => {
+    if (!sessionToken) {
+      setCollaboratorList({
+        status: 'error',
+        message: 'Your session is unavailable. Sign in again to continue.',
+      })
+      return
+    }
+
+    let active = true
+    const controller = new AbortController()
+    setCollaboratorList({ status: 'loading' })
+    const path = `/${kind === 'company' ? 'companies' : 'deals'}/${encodeURIComponent(resourceId)}/collaborators`
+
+    void (async () => {
+      try {
+        const payload = await requestJson(path, {
+          token: sessionToken,
+          signal: controller.signal,
+        })
+        const validResponse =
+          kind === 'company'
+            ? isCompanyCollaboratorsResponse(payload)
+              ? payload
+              : null
+            : isDealCollaboratorsResponse(payload)
+              ? payload
+              : null
+        if (!validResponse) {
+          throw new Error('The server returned an unexpected collaborators response.')
+        }
+        if (active && !controller.signal.aborted) {
+          setCollaboratorList({
+            status: 'loaded',
+            collaborators: validResponse.collaborators,
+          })
+        }
+      } catch (error) {
+        if (!active || controller.signal.aborted) return
+        if (error instanceof ApiError && error.status === 401) {
+          onSessionExpired()
+          return
+        }
+        if (resourceIsUnavailable(error)) {
+          props.onResourceUnavailable(kind, resourceId)
+        }
+        setCollaboratorList({
+          status: 'error',
+          message: collaboratorRequestError(error, kind, 'list'),
+        })
+      }
+    })()
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [kind, resourceId, ownerSalesRepId, sessionToken, listRetry, onSessionExpired])
+
+  useEffect(() => {
+    if (!addOpen || !canManage) return
+    if (!sessionToken) {
+      setOptionsState({
+        status: 'error',
+        message: 'Your session is unavailable. Sign in again to continue.',
+      })
+      return
+    }
+
+    let active = true
+    const controller = new AbortController()
+    setOptionsState({ status: 'loading' })
+    const path = `/${kind === 'company' ? 'companies' : 'deals'}/${encodeURIComponent(resourceId)}/collaborator-options`
+
+    void (async () => {
+      try {
+        const payload = await requestJson(path, {
+          token: sessionToken,
+          signal: controller.signal,
+        })
+        const validResponse =
+          kind === 'company'
+            ? isCompanyCollaboratorOptionsResponse(payload, ownerSalesRepId)
+              ? payload
+              : null
+            : isDealCollaboratorOptionsResponse(payload, ownerSalesRepId)
+              ? payload
+              : null
+        if (!validResponse) {
+          throw new Error('The server returned unexpected eligible Sales Rep options.')
+        }
+        if (active && !controller.signal.aborted) {
+          setOptionsState({ status: 'loaded', users: validResponse.users })
+        }
+      } catch (error) {
+        if (!active || controller.signal.aborted) return
+        if (error instanceof ApiError && error.status === 401) {
+          onSessionExpired()
+          return
+        }
+        if (resourceIsUnavailable(error)) {
+          props.onResourceUnavailable(kind, resourceId)
+        }
+        setOptionsState({
+          status: 'error',
+          message: collaboratorRequestError(error, kind, 'options'),
+        })
+      }
+    })()
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [
+    addOpen,
+    canManage,
+    kind,
+    resourceId,
+    ownerSalesRepId,
+    sessionToken,
+    optionsRetry,
+    onSessionExpired,
+  ])
+
+  useEffect(() => {
+    if (!addOpen && restoreAddFocusRef.current) {
+      restoreAddFocusRef.current = false
+      addToggleRef.current?.focus()
+    }
+  }, [addOpen])
+
+  useEffect(() => {
+    actionControllerRef.current?.abort()
+    actionControllerRef.current = null
+    setPendingAction(null)
+    return () => {
+      actionControllerRef.current?.abort()
+      actionControllerRef.current = null
+    }
+  }, [kind, resourceId, ownerSalesRepId, sessionToken])
+
+  function closeAddForm() {
+    restoreAddFocusRef.current = true
+    setAddOpen(false)
+    setActionError('')
+  }
+
+  async function addCollaborator(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (
+      !canManage ||
+      !sessionToken ||
+      collaboratorList.status !== 'loaded' ||
+      !selectedSalesRepId ||
+      pendingAction !== null ||
+      actionControllerRef.current
+    ) {
+      return
+    }
+
+    const normalizedSalesRepId = selectedSalesRepId.toLowerCase()
+    if (
+      normalizedSalesRepId === ownerSalesRepId.toLowerCase() ||
+      currentCollaboratorIds.has(normalizedSalesRepId)
+    ) {
+      setActionError(
+        'The resource owner cannot be added, and this Sales Rep is already a collaborator.',
+      )
+      return
+    }
+
+    const controller = new AbortController()
+    actionControllerRef.current = controller
+    setPendingAction('add')
+    setActionError('')
+    setActionSuccess('')
+    try {
+      const path = `/${kind === 'company' ? 'companies' : 'deals'}/${encodeURIComponent(resourceId)}/collaborators`
+      const payload = await requestJson(path, {
+        method: 'POST',
+        expectedStatus: 201,
+        token: sessionToken,
+        signal: controller.signal,
+        body: { salesRepId: selectedSalesRepId, permission: newPermission },
+      })
+      if (
+        !isDealCollaboratorResponse(payload) ||
+        payload.collaborator.salesRepId.toLowerCase() !== normalizedSalesRepId ||
+        payload.collaborator.permission !== newPermission
+      ) {
+        throw new Error('The server returned an unexpected collaborator response.')
+      }
+      if (controller.signal.aborted || actionControllerRef.current !== controller) return
+      setActionSuccess(`${displayName} collaborator added successfully.`)
+      restoreAddFocusRef.current = true
+      setAddOpen(false)
+      setListRetry((attempt) => attempt + 1)
+    } catch (error) {
+      if (controller.signal.aborted) return
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+        return
+      }
+      if (resourceIsUnavailable(error)) {
+        props.onResourceUnavailable(kind, resourceId)
+      }
+      setActionError(collaboratorRequestError(error, kind, 'add'))
+    } finally {
+      if (actionControllerRef.current === controller) {
+        actionControllerRef.current = null
+        setPendingAction(null)
+      }
+    }
+  }
+
+  async function removeCollaborator(collaborator: SafeDealCollaborator, name: string) {
+    if (
+      !canManage ||
+      !sessionToken ||
+      pendingAction !== null ||
+      actionControllerRef.current
+    ) {
+      return
+    }
+    const resourceType = kind === 'company' ? 'Company' : 'Deal'
+    if (
+      !window.confirm(
+        `Remove ${name} from ${resourceType} “${displayName}”?`,
+      )
+    ) {
+      return
+    }
+
+    const controller = new AbortController()
+    actionControllerRef.current = controller
+    setPendingAction(`remove:${collaborator.salesRepId.toLowerCase()}`)
+    setActionError('')
+    setActionSuccess('')
+    try {
+      const path = `/${kind === 'company' ? 'companies' : 'deals'}/${encodeURIComponent(resourceId)}/collaborators/${encodeURIComponent(collaborator.salesRepId)}`
+      await requestJson(path, {
+        method: 'DELETE',
+        expectedStatus: 204,
+        token: sessionToken,
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted || actionControllerRef.current !== controller) return
+      setActionSuccess(`${name} was removed from ${displayName}.`)
+      setListRetry((attempt) => attempt + 1)
+      resourceHeadingRef.current?.focus()
+    } catch (error) {
+      if (controller.signal.aborted) return
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+        return
+      }
+      if (resourceIsUnavailable(error)) {
+        props.onResourceUnavailable(kind, resourceId)
+      }
+      setActionError(collaboratorRequestError(error, kind, 'remove'))
+    } finally {
+      if (actionControllerRef.current === controller) {
+        actionControllerRef.current = null
+        setPendingAction(null)
+      }
+    }
+  }
+
+  const ownerDisplay = ownerEmail ? `${ownerName} · ${ownerEmail}` : ownerName
+
+  return (
+    <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+      <header className="flex flex-col gap-4 border-b border-slate-100 pb-5 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            {kind === 'company' ? 'Company' : 'Deal'}
+            {kind === 'deal' && ` · ${resource.stage}`}
+          </p>
+          <h3
+            className="mt-1 break-words text-lg font-semibold text-slate-900 focus:outline-none"
+            ref={resourceHeadingRef}
+            tabIndex={-1}
+          >
+            {displayName}
+          </h3>
+          {kind === 'deal' && (
+            <p className="mt-1 break-words text-sm text-slate-600">
+              {resource.companyName ?? 'Company name unavailable'}
+            </p>
+          )}
+          {kind === 'company' && resource.archivedAt && (
+            <span className="mt-2 inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
+              Archived
+            </span>
+          )}
+          <button
+            className="mt-3 rounded-md font-semibold text-blue-700 underline underline-offset-2 hover:text-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-100"
+            onClick={() => {
+              if (kind === 'company') props.onOpenCompany(resource.id)
+              else props.onOpenDeal(resource)
+            }}
+            type="button"
+          >
+            Open {kind === 'company' ? 'Company' : 'Deal'} details
+          </button>
+        </div>
+        <div className="rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 sm:min-w-64">
+          <p className="text-xs font-semibold uppercase tracking-wide text-blue-800">
+            Owner · not a collaborator
+          </p>
+          <p className="mt-1 break-words text-sm font-semibold text-slate-900">
+            {ownerDisplay}
+          </p>
+          {!ownerEmail && (
+            <p className="mt-1 break-all font-mono text-xs text-slate-600">
+              {ownerSalesRepId}
+            </p>
+          )}
+        </div>
+      </header>
+
+      <div className="mt-5">
+        <h4 className="font-semibold text-slate-900">Assigned collaborators</h4>
+        {collaboratorList.status === 'loading' && (
+          <p
+            aria-live="polite"
+            className="mt-3 rounded-xl border border-slate-200 px-4 py-5 text-sm text-slate-600"
+            role="status"
+          >
+            Loading {kind} collaborators…
+          </p>
+        )}
+        {collaboratorList.status === 'error' && (
+          <div
+            className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+            role="alert"
+          >
+            <span>{collaboratorList.message}</span>
+            <button
+              className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2 focus:outline-none focus:ring-4 focus:ring-rose-200"
+              onClick={() => setListRetry((attempt) => attempt + 1)}
+              type="button"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+        {collaboratorList.status === 'loaded' && currentCollaborators.length === 0 && (
+          <p className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-600">
+            No {kind} collaborators have been added. The owner is shown separately
+            and is not a collaborator.
+          </p>
+        )}
+        {collaboratorList.status === 'loaded' && currentCollaborators.length > 0 && (
+          <ul className="mt-3 space-y-3">
+            {currentCollaborators.map((collaborator) => {
+              const directoryMatch = salesRepDirectory?.find(
+                (option) =>
+                  option.id.toLowerCase() === collaborator.salesRepId.toLowerCase(),
+              )
+              const isCurrentUser =
+                user.id.toLowerCase() === collaborator.salesRepId.toLowerCase()
+              const collaboratorName =
+                directoryMatch?.name ??
+                (isCurrentUser ? user.name : `Sales Rep (${collaborator.salesRepId})`)
+              const collaboratorEmail =
+                directoryMatch?.email ?? (isCurrentUser ? user.email : null)
+              const removing =
+                pendingAction === `remove:${collaborator.salesRepId.toLowerCase()}`
+
+              return (
+                <li
+                  className="flex flex-col gap-3 rounded-xl border border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between"
+                  key={collaborator.salesRepId}
+                >
+                  <div className="min-w-0">
+                    <p className="break-words text-sm font-semibold text-slate-900">
+                      {collaboratorName}
+                    </p>
+                    <p className="mt-1 break-all text-sm text-slate-600">
+                      {collaboratorEmail ?? `Sales Rep ID: ${collaborator.salesRepId}`}
+                    </p>
+                    <p className="mt-2 text-sm text-slate-700">
+                      <span className="font-semibold">{collaborator.permission}</span>
+                      {' — '}
+                      {kind === 'company'
+                        ? collaborator.permission === 'VIEW'
+                          ? 'Can view this Company.'
+                          : 'Can view and edit ordinary Company fields, but cannot transfer ownership.'
+                        : collaborator.permission === 'VIEW'
+                          ? 'Can view this Deal.'
+                          : 'Can view, edit ordinary Deal fields, and use permitted stage transitions; cannot transfer ownership or delete the Deal.'}
+                    </p>
+                  </div>
+                  {canManage && (
+                    <button
+                      aria-label={`Remove ${collaboratorName} from this ${kind}`}
+                      className="shrink-0 rounded-lg border border-rose-300 px-3 py-2 text-sm font-semibold text-rose-800 transition hover:bg-rose-50 focus:outline-none focus:ring-4 focus:ring-rose-100 disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={pendingAction !== null}
+                      onClick={() =>
+                        void removeCollaborator(collaborator, collaboratorName)
+                      }
+                      type="button"
+                    >
+                      {removing ? 'Removing…' : 'Remove'}
+                    </button>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+
+        {actionError && (
+          <p
+            className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+            role="alert"
+          >
+            {actionError}
+          </p>
+        )}
+        {actionSuccess && (
+          <p
+            aria-live="polite"
+            className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+            role="status"
+          >
+            {actionSuccess}
+          </p>
+        )}
+
+        {canManage && (
+          <div className="mt-5">
+            <button
+              aria-expanded={addOpen}
+              className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+              disabled={pendingAction !== null}
+              onClick={() => {
+                if (addOpen) {
+                  closeAddForm()
+                } else {
+                  setActionError('')
+                  setActionSuccess('')
+                  setAddOpen(true)
+                }
+              }}
+              ref={addToggleRef}
+              type="button"
+            >
+              {addOpen ? 'Cancel adding' : 'Add collaborator'}
+            </button>
+            {addOpen && (
+              <form
+                className="mt-4 grid gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2 sm:p-5"
+                onSubmit={(event) => void addCollaborator(event)}
+              >
+                <div className="sm:col-span-2">
+                  <h5 className="font-semibold text-slate-900">
+                    Add a {kind === 'company' ? 'Company' : 'Deal'} collaborator
+                  </h5>
+                  <p className="mt-1 text-sm text-slate-600">
+                    Company and Deal collaboration are independent. The owner and
+                    existing collaborators are not eligible for addition.
+                  </p>
+                </div>
+                {optionsState.status === 'loading' && (
+                  <p
+                    aria-live="polite"
+                    className="sm:col-span-2 text-sm text-slate-600"
+                    role="status"
+                  >
+                    Loading eligible Sales Reps…
+                  </p>
+                )}
+                {optionsState.status === 'error' && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-white px-4 py-3 text-sm text-rose-800 sm:col-span-2"
+                    role="alert"
+                  >
+                    <span>{optionsState.message}</span>
+                    <button
+                      className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2 focus:outline-none focus:ring-4 focus:ring-rose-200"
+                      onClick={() => setOptionsRetry((attempt) => attempt + 1)}
+                      type="button"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+                {optionsState.status === 'loaded' && (
+                  <>
+                    <div>
+                      <label
+                        className="mb-1.5 block text-sm font-medium text-slate-700"
+                        htmlFor={`${kind}-${resourceId}-collaborator-sales-rep`}
+                      >
+                        Sales Rep
+                      </label>
+                      <select
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-100"
+                        disabled={
+                          eligibleUsers.length === 0 ||
+                          collaboratorList.status !== 'loaded' ||
+                          pendingAction !== null
+                        }
+                        id={`${kind}-${resourceId}-collaborator-sales-rep`}
+                        onChange={(event) => setSelectedSalesRepId(event.target.value)}
+                        required
+                        value={selectedSalesRepId}
+                      >
+                        {eligibleUsers.length === 0 ? (
+                          <option value="">No eligible Sales Reps</option>
+                        ) : (
+                          eligibleUsers.map((option) => (
+                            <option key={option.id} value={option.id}>
+                              {option.name} · {option.email}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+                    <div>
+                      <label
+                        className="mb-1.5 block text-sm font-medium text-slate-700"
+                        htmlFor={`${kind}-${resourceId}-collaborator-permission`}
+                      >
+                        Permission
+                      </label>
+                      <select
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-100"
+                        disabled={pendingAction !== null}
+                        id={`${kind}-${resourceId}-collaborator-permission`}
+                        onChange={(event) => {
+                          const permission = event.currentTarget.value
+                          if (permission === 'VIEW' || permission === 'EDIT') {
+                            setNewPermission(permission)
+                          }
+                        }}
+                        value={newPermission}
+                      >
+                        <option value="VIEW">VIEW — read-only</option>
+                        <option value="EDIT">EDIT — ordinary edits</option>
+                      </select>
+                    </div>
+                    <p className="text-xs leading-5 text-slate-600 sm:col-span-2">
+                      VIEW allows read access. EDIT allows ordinary edits; it does
+                      not grant ownership transfer or deletion. Deal EDIT also
+                      respects the lifecycle transition rules.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
+                      <button
+                        className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:opacity-60"
+                        disabled={
+                          pendingAction !== null ||
+                          !selectedSalesRepId ||
+                          eligibleUsers.length === 0 ||
+                          collaboratorList.status !== 'loaded'
+                        }
+                        type="submit"
+                      >
+                        {pendingAction === 'add' ? 'Adding…' : 'Add collaborator'}
+                      </button>
+                      {optionsState.status === 'loaded' &&
+                        eligibleUsers.length === 0 && (
+                          <span className="text-sm text-slate-600">
+                            No eligible Sales Reps are available.
+                          </span>
+                        )}
+                    </div>
+                  </>
+                )}
+              </form>
+            )}
+          </div>
+        )}
+      </div>
+    </article>
+  )
+}
+
+interface CollaboratorsModuleProps {
+  user: SafeUser
+  sessionToken: string | null
+  onSessionExpired: () => void
+  onOpenCompany: (companyId: string) => void
+  onOpenDeal: (deal: SafeDealListItem) => void
+}
+
+function CollaboratorsModule({
+  user,
+  sessionToken,
+  onSessionExpired,
+  onOpenCompany,
+  onOpenDeal,
+}: CollaboratorsModuleProps) {
+  const [activeSection, setActiveSection] = useState<'company' | 'deal'>('company')
+  const [companyResources, setCompanyResources] = useState<CompanyRecord[] | null>(null)
+  const [companyLoading, setCompanyLoading] = useState(false)
+  const [companyError, setCompanyError] = useState('')
+  const [companyRetry, setCompanyRetry] = useState(0)
+  const [visibleCompanyCount, setVisibleCompanyCount] = useState(25)
+  const [dealResources, setDealResources] = useState<SafeDealListItem[] | null>(null)
+  const [dealPagination, setDealPagination] = useState<DealsPagination | null>(null)
+  const [dealLoading, setDealLoading] = useState(false)
+  const [dealError, setDealError] = useState('')
+  const [dealMoreLoading, setDealMoreLoading] = useState(false)
+  const [dealMoreError, setDealMoreError] = useState('')
+  const [dealRetry, setDealRetry] = useState(0)
+  const [salesRepDirectory, setSalesRepDirectory] =
+    useState<SalesRepOption[] | null>(null)
+  const [directoryLoading, setDirectoryLoading] = useState(false)
+  const [directoryError, setDirectoryError] = useState('')
+  const [directoryRetry, setDirectoryRetry] = useState(0)
+  const [resourceRefreshNotice, setResourceRefreshNotice] = useState('')
+  const dealsGenerationRef = useRef(0)
+  const dealsMoreControllerRef = useRef<AbortController | null>(null)
+  const dealsMorePendingRef = useRef(false)
+  const activeSectionRef = useRef(activeSection)
+  activeSectionRef.current = activeSection
+
+  const refreshUnavailableResource = useCallback(
+    (kind: 'company' | 'deal', resourceId: string) => {
+      setResourceRefreshNotice(
+        `A ${kind === 'company' ? 'Company' : 'Deal'} is no longer accessible. The resource list is being refreshed.`,
+      )
+      if (kind === 'company') {
+        setCompanyResources((current) =>
+          current?.filter((company) => company.id !== resourceId) ?? current,
+        )
+        setCompanyLoading(true)
+        setCompanyError('')
+        setCompanyRetry((attempt) => attempt + 1)
+      } else {
+        setDealResources((current) =>
+          current?.filter((deal) => deal.id !== resourceId) ?? current,
+        )
+        setDealLoading(true)
+        setDealError('')
+        setDealMoreError('')
+        setDealRetry((attempt) => attempt + 1)
+      }
+    },
+    [],
+  )
+
+  useEffect(() => {
+    if (activeSection !== 'company') return
+    if (!sessionToken) {
+      setCompanyResources(null)
+      setCompanyLoading(false)
+      setCompanyError('Your session is unavailable. Sign in again to continue.')
+      return
+    }
+
+    let active = true
+    const controller = new AbortController()
+    setCompanyResources(null)
+    setCompanyLoading(true)
+    setCompanyError('')
+    setVisibleCompanyCount(25)
+
+    void (async () => {
+      try {
+        const payload = await requestJson('/companies', {
+          token: sessionToken,
+          signal: controller.signal,
+        })
+        if (!isCompaniesResponse(payload)) {
+          throw new Error('The server returned an unexpected Companies response.')
+        }
+        if (active && !controller.signal.aborted) {
+          setCompanyResources(payload.companies)
+          setResourceRefreshNotice('')
+        }
+      } catch (error) {
+        if (!active || controller.signal.aborted) return
+        if (error instanceof ApiError && error.status === 401) {
+          onSessionExpired()
+          return
+        }
+        setCompanyError(
+          getNetworkErrorMessage(
+            error,
+            'Unable to load accessible Companies. Check your connection and try again.',
+          ),
+        )
+      } finally {
+        if (active) setCompanyLoading(false)
+      }
+    })()
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [activeSection, sessionToken, companyRetry, onSessionExpired])
+
+  useEffect(() => {
+    if (activeSection !== 'deal') return
+    const generation = ++dealsGenerationRef.current
+    if (!sessionToken) {
+      setDealResources(null)
+      setDealPagination(null)
+      setDealLoading(false)
+      setDealError('Your session is unavailable. Sign in again to continue.')
+      return
+    }
+
+    let active = true
+    const controller = new AbortController()
+    setDealResources(null)
+    setDealPagination(null)
+    setDealLoading(true)
+    setDealError('')
+    setDealMoreError('')
+    setDealMoreLoading(false)
+
+    void (async () => {
+      try {
+        const params = new URLSearchParams({ page: '1', pageSize: '25' })
+        const payload = await requestJson(`/deals?${params.toString()}`, {
+          token: sessionToken,
+          signal: controller.signal,
+        })
+        if (
+          !isDealsResponse(payload) ||
+          payload.pagination.page !== 1 ||
+          payload.deals.length > payload.pagination.pageSize
+        ) {
+          throw new Error('The server returned an unexpected Deals response.')
+        }
+        if (
+          active &&
+          !controller.signal.aborted &&
+          dealsGenerationRef.current === generation
+        ) {
+          setDealResources(payload.deals)
+          setDealPagination(payload.pagination)
+          setResourceRefreshNotice('')
+        }
+      } catch (error) {
+        if (!active || controller.signal.aborted) return
+        if (error instanceof ApiError && error.status === 401) {
+          onSessionExpired()
+          return
+        }
+        setDealError(
+          getDealRequestErrorMessage(
+            error,
+            'Unable to load accessible Deals. Check your connection and try again.',
+          ),
+        )
+      } finally {
+        if (active && dealsGenerationRef.current === generation) {
+          setDealLoading(false)
+        }
+      }
+    })()
+
+    return () => {
+      active = false
+      controller.abort()
+      dealsMoreControllerRef.current?.abort()
+      dealsMoreControllerRef.current = null
+      dealsMorePendingRef.current = false
+      dealsGenerationRef.current += 1
+    }
+  }, [activeSection, sessionToken, dealRetry, onSessionExpired])
+
+  useEffect(() => {
+    if (user.role !== 'MANAGER') {
+      setSalesRepDirectory(null)
+      setDirectoryLoading(false)
+      setDirectoryError('')
+      return
+    }
+    if (!sessionToken) {
+      setSalesRepDirectory(null)
+      setDirectoryLoading(false)
+      setDirectoryError('Your session is unavailable. Sign in again to continue.')
+      return
+    }
+
+    let active = true
+    const controller = new AbortController()
+    setSalesRepDirectory(null)
+    setDirectoryLoading(true)
+    setDirectoryError('')
+
+    void (async () => {
+      try {
+        const payload = await requestJson('/users/sales-reps', {
+          token: sessionToken,
+          signal: controller.signal,
+        })
+        if (
+          !isSalesRepOptionsResponse(payload) ||
+          !hasUniqueSalesRepOptions(payload)
+        ) {
+          throw new Error('The server returned unexpected Sales Rep directory data.')
+        }
+        if (active && !controller.signal.aborted) {
+          setSalesRepDirectory(payload.users)
+        }
+      } catch (error) {
+        if (!active || controller.signal.aborted) return
+        if (error instanceof ApiError && error.status === 401) {
+          onSessionExpired()
+          return
+        }
+        setDirectoryError(
+          getNetworkErrorMessage(
+            error,
+            'Unable to load safe Sales Rep contact details. IDs will be shown instead.',
+          ),
+        )
+      } finally {
+        if (active) setDirectoryLoading(false)
+      }
+    })()
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [user.role, sessionToken, directoryRetry, onSessionExpired])
+
+  async function loadMoreDeals() {
+    if (
+      !sessionToken ||
+      !dealPagination ||
+      !dealResources ||
+      dealPagination.page >= dealPagination.totalPages ||
+      dealsMorePendingRef.current ||
+      activeSectionRef.current !== 'deal'
+    ) {
+      return
+    }
+
+    const generation = dealsGenerationRef.current
+    const requestedPage = dealPagination.page + 1
+    const controller = new AbortController()
+    dealsMoreControllerRef.current = controller
+    dealsMorePendingRef.current = true
+    setDealMoreLoading(true)
+    setDealMoreError('')
+    try {
+      const params = new URLSearchParams({
+        page: String(requestedPage),
+        pageSize: String(dealPagination.pageSize),
+      })
+      const payload = await requestJson(`/deals?${params.toString()}`, {
+        token: sessionToken,
+        signal: controller.signal,
+      })
+      if (
+        !isDealsResponse(payload) ||
+        payload.pagination.page !== requestedPage ||
+        payload.pagination.pageSize !== dealPagination.pageSize ||
+        payload.deals.length > payload.pagination.pageSize
+      ) {
+        throw new Error('The server returned an unexpected Deals page.')
+      }
+      if (
+        controller.signal.aborted ||
+        dealsGenerationRef.current !== generation ||
+        activeSectionRef.current !== 'deal'
+      ) {
+        return
+      }
+      setDealResources((current) => {
+        if (!current) return payload.deals
+        const knownIds = new Set(current.map((deal) => deal.id))
+        return [
+          ...current,
+          ...payload.deals.filter((deal) => !knownIds.has(deal.id)),
+        ]
+      })
+      setDealPagination(payload.pagination)
+    } catch (error) {
+      if (controller.signal.aborted) return
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+      } else {
+        setDealMoreError(
+          getDealRequestErrorMessage(
+            error,
+            'Unable to load more Deals. Check your connection and try again.',
+          ),
+        )
+      }
+    } finally {
+      if (dealsMoreControllerRef.current === controller) {
+        dealsMoreControllerRef.current = null
+        dealsMorePendingRef.current = false
+        setDealMoreLoading(false)
+      }
+    }
+  }
+
+  const companyCount = companyResources?.length ?? 0
+  const visibleCompanies =
+    companyResources?.slice(0, visibleCompanyCount) ?? []
+
+  return (
+    <section aria-labelledby="collaborators-module-heading">
+      <div className="mb-6">
+        <h1
+          className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl"
+          id="collaborators-module-heading"
+        >
+          Collaborators
+        </h1>
+        <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
+          Review Company and Deal memberships separately. Collaboration on one
+          resource never grants access to the other.
+        </p>
+      </div>
+
+      <div aria-label="Collaborator resource type" className="mb-6 flex flex-wrap gap-2">
+        <button
+          aria-pressed={activeSection === 'company'}
+          className={`rounded-lg px-4 py-2.5 text-sm font-semibold focus:outline-none focus:ring-4 focus:ring-blue-100 ${
+            activeSection === 'company'
+              ? 'bg-blue-700 text-white'
+              : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+          onClick={() => {
+            if (activeSection === 'company') return
+            setCompanyResources(null)
+            setCompanyError('')
+            setCompanyLoading(true)
+            setVisibleCompanyCount(25)
+            setActiveSection('company')
+          }}
+          type="button"
+        >
+          Company Collaborators
+        </button>
+        <button
+          aria-pressed={activeSection === 'deal'}
+          className={`rounded-lg px-4 py-2.5 text-sm font-semibold focus:outline-none focus:ring-4 focus:ring-blue-100 ${
+            activeSection === 'deal'
+              ? 'bg-blue-700 text-white'
+              : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+          onClick={() => {
+            if (activeSection === 'deal') return
+            setDealResources(null)
+            setDealPagination(null)
+            setDealError('')
+            setDealMoreError('')
+            setDealLoading(true)
+            setActiveSection('deal')
+          }}
+          type="button"
+        >
+          Deal Collaborators
+        </button>
+      </div>
+
+      {user.role === 'MANAGER' && directoryError && (
+        <div
+          className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+          role="alert"
+        >
+          <span>
+            {directoryError} Safe Sales Rep IDs will be used where names and emails
+            are unavailable.
+          </span>
+          <button
+            className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2 focus:outline-none focus:ring-4 focus:ring-amber-200"
+            onClick={() => {
+              setDirectoryError('')
+              setDirectoryRetry((attempt) => attempt + 1)
+            }}
+            type="button"
+          >
+            Retry contact lookup
+          </button>
+        </div>
+      )}
+      {user.role === 'MANAGER' && directoryLoading && (
+        <p aria-live="polite" className="sr-only" role="status">
+          Loading safe Sales Rep contact details.
+        </p>
+      )}
+      {resourceRefreshNotice && (
+        <p
+          aria-live="polite"
+          className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+          role="status"
+        >
+          {resourceRefreshNotice}
+        </p>
+      )}
+
+      {activeSection === 'company' ? (
+        <section aria-labelledby="company-collaborators-heading">
+          <div className="mb-4">
+            <h2
+              className="text-lg font-semibold text-slate-900"
+              id="company-collaborators-heading"
+            >
+              Company Collaborators
+            </h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Active Companies visible to you are shown; Managers can also review
+              archived Companies. Only Managers and each Company owner can manage
+              membership.
+            </p>
+          </div>
+          {companyLoading && (
+            <p
+              aria-live="polite"
+              className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-sm text-slate-600 shadow-sm"
+              role="status"
+            >
+              Loading accessible Companies…
+            </p>
+          )}
+          {companyError && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+              role="alert"
+            >
+              <span>{companyError}</span>
+              <button
+                className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2 focus:outline-none focus:ring-4 focus:ring-rose-200"
+                onClick={() => {
+                  setCompanyResources(null)
+                  setCompanyError('')
+                  setCompanyLoading(true)
+                  setCompanyRetry((attempt) => attempt + 1)
+                }}
+                type="button"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          {!companyLoading &&
+            !companyError &&
+            companyResources?.length === 0 && (
+              <p
+                aria-live="polite"
+                className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-sm text-slate-600 shadow-sm"
+                role="status"
+              >
+                No accessible Companies are available.
+              </p>
+            )}
+          {!companyLoading &&
+            !companyError &&
+            visibleCompanies.length > 0 && (
+              <>
+                <div className="space-y-4">
+                  {visibleCompanies.map((company) => (
+                    <CollaboratorResourceCard
+                      key={`${company.id}:${company.ownerSalesRepId}`}
+                      kind="company"
+                      onOpenCompany={onOpenCompany}
+                      onOpenDeal={onOpenDeal}
+                      onResourceUnavailable={refreshUnavailableResource}
+                      onSessionExpired={onSessionExpired}
+                      resource={company}
+                      salesRepDirectory={salesRepDirectory}
+                      sessionToken={sessionToken}
+                      user={user}
+                    />
+                  ))}
+                </div>
+                {visibleCompanyCount < companyCount && (
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-sm text-slate-600">
+                      Showing {visibleCompanies.length} of {companyCount} Companies
+                    </p>
+                    <button
+                      className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                      onClick={() =>
+                        setVisibleCompanyCount((count) => count + 25)
+                      }
+                      type="button"
+                    >
+                      Load more Companies
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+        </section>
+      ) : (
+        <section aria-labelledby="deal-collaborators-heading">
+          <div className="mb-4">
+            <h2
+              className="text-lg font-semibold text-slate-900"
+              id="deal-collaborators-heading"
+            >
+              Deal Collaborators
+            </h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Only Deals visible to you are listed. Managers and each Deal owner
+              can manage membership; VIEW/EDIT collaborators can review it.
+            </p>
+          </div>
+          {dealLoading && (
+            <p
+              aria-live="polite"
+              className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-sm text-slate-600 shadow-sm"
+              role="status"
+            >
+              Loading accessible Deals…
+            </p>
+          )}
+          {dealError && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+              role="alert"
+            >
+              <span>{dealError}</span>
+              <button
+                className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2 focus:outline-none focus:ring-4 focus:ring-rose-200"
+                onClick={() => {
+                  setDealResources(null)
+                  setDealPagination(null)
+                  setDealError('')
+                  setDealLoading(true)
+                  setDealRetry((attempt) => attempt + 1)
+                }}
+                type="button"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          {!dealLoading && !dealError && dealResources?.length === 0 && (
+            <p
+              aria-live="polite"
+              className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-sm text-slate-600 shadow-sm"
+              role="status"
+            >
+              No accessible Deals are available.
+            </p>
+          )}
+          {!dealLoading && !dealError && (dealResources?.length ?? 0) > 0 && (
+            <>
+              <p className="mb-4 text-sm text-slate-600">
+                Showing {dealResources?.length ?? 0} of {dealPagination?.total ?? 0}{' '}
+                Deals.
+              </p>
+              <div className="space-y-4">
+                {dealResources?.map((deal) => (
+                  <CollaboratorResourceCard
+                    key={`${deal.id}:${deal.ownerSalesRepId}`}
+                    kind="deal"
+                    onOpenCompany={onOpenCompany}
+                    onOpenDeal={onOpenDeal}
+                    onResourceUnavailable={refreshUnavailableResource}
+                    onSessionExpired={onSessionExpired}
+                    resource={deal}
+                    salesRepDirectory={salesRepDirectory}
+                    sessionToken={sessionToken}
+                    user={user}
+                  />
+                ))}
+              </div>
+              {dealMoreError && (
+                <div
+                  className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+                  role="alert"
+                >
+                  <span>{dealMoreError}</span>
+                  <button
+                    className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2 focus:outline-none focus:ring-4 focus:ring-rose-200"
+                    onClick={() => void loadMoreDeals()}
+                    type="button"
+                  >
+                    Retry Load More
+                  </button>
+                </div>
+              )}
+              {dealPagination &&
+                dealPagination.page < dealPagination.totalPages && (
+                  <button
+                    className="mt-5 w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+                    disabled={dealMoreLoading}
+                    onClick={() => void loadMoreDeals()}
+                    type="button"
+                  >
+                    {dealMoreLoading ? 'Loading more Deals…' : 'Load more Deals'}
+                  </button>
+                )}
+            </>
+          )}
+        </section>
+      )}
+    </section>
+  )
+}
+
+function getActivityTypeLabel(type: DealActivityType): string {
+  switch (type) {
+    case 'DEAL_CREATED':
+      return 'Deal created'
+    case 'STAGE_CHANGED':
+      return 'Stage changed'
+    case 'STAGE_MOVED_BACK':
+      return 'Stage moved back'
+    case 'DEAL_REOPENED':
+      return 'Deal reopened'
+    case 'OWNER_REASSIGNED':
+      return 'Owner reassigned'
+    case 'NOTE_ADDED':
+      return 'Note added'
+  }
+}
+
+function getActivityRequestErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    switch (error.status) {
+      case 400:
+        return 'The activity filters are invalid. Adjust them and try again.'
+      case 403:
+        return 'You are no longer authorized to view this Deal activity.'
+      case 404:
+        return 'This Deal is no longer available.'
+      case 409:
+        return 'The activity list changed. Retry the request.'
+      default:
+        return error.message
+    }
+  }
+  return getNetworkErrorMessage(
+    error,
+    'Unable to load activity. Check your connection and try again.',
+  )
+}
+
+interface ActivityModuleProps {
+  sessionToken: string | null
+  onSessionExpired: () => void
+  onOpenDeal: (deal: DealSelection) => void
+}
+
+function ActivityModule({
+  sessionToken,
+  onSessionExpired,
+  onOpenDeal,
+}: ActivityModuleProps) {
+  const [typeFilter, setTypeFilter] = useState<DealActivityType | ''>('')
+  const [searchInput, setSearchInput] = useState('')
+  const [appliedSearch, setAppliedSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [retry, setRetry] = useState(0)
+  const [listing, setListing] = useState<{
+    queryKey: string
+    activities: SafeDealActivityListItem[]
+    pagination: DealsPagination
+  } | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [error, setError] = useState('')
+  const [loadMoreError, setLoadMoreError] = useState('')
+  const requestControllerRef = useRef<AbortController | null>(null)
+  const requestGenerationRef = useRef(0)
+  const loadMorePendingRef = useRef(false)
+  const pageSize = 25
+  const queryKey = JSON.stringify([typeFilter, appliedSearch])
+  const currentListing = listing?.queryKey === queryKey ? listing : null
+
+  useEffect(() => {
+    requestControllerRef.current?.abort()
+    const controller = new AbortController()
+    requestControllerRef.current = controller
+    const generation = ++requestGenerationRef.current
+    const isFirstPage = page === 1
+
+    if (isFirstPage) {
+      loadMorePendingRef.current = false
+      setLoading(true)
+      setLoadingMore(false)
+      setError('')
+      setLoadMoreError('')
+    } else {
+      setLoadingMore(true)
+      setLoadMoreError('')
+    }
+
+    if (!sessionToken) {
+      setLoading(false)
+      setLoadingMore(false)
+      setError('Sign in to view Deal activity.')
+      return () => controller.abort()
+    }
+
+    const params = new URLSearchParams({
+      page: String(page),
+      pageSize: String(pageSize),
+    })
+    if (typeFilter) params.set('type', typeFilter)
+    if (appliedSearch) {
+      if (/^[\da-f]{24}$/i.test(appliedSearch)) {
+        params.set('dealId', appliedSearch)
+      } else {
+        params.set('search', appliedSearch)
+      }
+    }
+
+    void (async () => {
+      try {
+        const payload = await requestJson(`/deals/activity?${params.toString()}`, {
+          token: sessionToken,
+          signal: controller.signal,
+        })
+        if (
+          !isDealActivityResponse(payload) ||
+          payload.pagination.page !== page ||
+          payload.pagination.pageSize !== pageSize
+        ) {
+          throw new Error('The server returned an invalid activity response.')
+        }
+        if (
+          controller.signal.aborted ||
+          requestGenerationRef.current !== generation
+        ) {
+          return
+        }
+
+        if (isFirstPage) {
+          setListing({
+            queryKey,
+            activities: payload.activities,
+            pagination: payload.pagination,
+          })
+        } else {
+          setListing((current) => {
+            const existing =
+              current?.queryKey === queryKey ? current.activities : []
+            const byId = new Map<string, SafeDealActivityListItem>()
+            for (const activity of existing) {
+              byId.set(activity.id, activity)
+            }
+            for (const activity of payload.activities) {
+              byId.set(activity.id, activity)
+            }
+            return {
+              queryKey,
+              activities: [...byId.values()],
+              pagination: payload.pagination,
+            }
+          })
+        }
+      } catch (requestError) {
+        if (
+          controller.signal.aborted ||
+          requestGenerationRef.current !== generation
+        ) {
+          return
+        }
+        if (requestError instanceof ApiError && requestError.status === 401) {
+          onSessionExpired()
+        }
+        const message = getActivityRequestErrorMessage(requestError)
+        if (isFirstPage) {
+          setError(message)
+        } else {
+          setLoadMoreError(message)
+        }
+      } finally {
+        if (
+          !controller.signal.aborted &&
+          requestGenerationRef.current === generation
+        ) {
+          if (isFirstPage) {
+            setLoading(false)
+          } else {
+            setLoadingMore(false)
+            loadMorePendingRef.current = false
+          }
+        }
+      }
+    })()
+
+    return () => {
+      controller.abort()
+      if (requestControllerRef.current === controller) {
+        requestControllerRef.current = null
+      }
+    }
+  }, [
+    appliedSearch,
+    onSessionExpired,
+    page,
+    retry,
+    sessionToken,
+    typeFilter,
+  ])
+
+  function applySearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    loadMorePendingRef.current = false
+    setPage(1)
+    setAppliedSearch(searchInput.trim())
+  }
+
+  function changeTypeFilter(value: string) {
+    loadMorePendingRef.current = false
+    setPage(1)
+    setTypeFilter(DEAL_ACTIVITY_TYPES.find((type) => type === value) ?? '')
+  }
+
+  function loadMore() {
+    if (
+      loadMorePendingRef.current ||
+      loadingMore ||
+      !currentListing ||
+      currentListing.pagination.page >= currentListing.pagination.totalPages
+    ) {
+      return
+    }
+    loadMorePendingRef.current = true
+    setPage((current) => current + 1)
+  }
+
+  function retryCurrentRequest() {
+    setRetry((current) => current + 1)
+  }
+
+  const displayedActivities = currentListing?.activities ?? []
+
+  return (
+    <section aria-labelledby="activity-module-heading" className="space-y-6">
+      <header>
+        <p className="text-sm font-semibold text-blue-700">CRM workspace</p>
+        <h1
+          className="mt-1 text-2xl font-bold tracking-tight text-slate-900"
+          id="activity-module-heading"
+        >
+          Activity
+        </h1>
+        <p className="mt-2 text-sm text-slate-600">
+          Deal events are shown oldest first. You only see activity for Deals you
+          can access.
+        </p>
+      </header>
+
+      <form
+        className="grid gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"
+        onSubmit={applySearch}
+      >
+        <label className="block text-sm font-medium text-slate-700">
+          Search Deal title or enter a full Deal ID
+          <input
+            autoComplete="off"
+            className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+            onChange={(event) => setSearchInput(event.currentTarget.value)}
+            placeholder="Search Deal title or ID"
+            type="search"
+            value={searchInput}
+          />
+        </label>
+        <button
+          className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200"
+          type="submit"
+        >
+          Search
+        </button>
+        <label className="block text-sm font-medium text-slate-700 sm:col-span-2">
+          Activity type
+          <select
+            className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100 sm:max-w-sm"
+            onChange={(event) => changeTypeFilter(event.currentTarget.value)}
+            value={typeFilter}
+          >
+            <option value="">All activity types</option>
+            {DEAL_ACTIVITY_TYPES.map((type) => (
+              <option key={type} value={type}>
+                {getActivityTypeLabel(type)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </form>
+
+      {currentListing && !error && (
+        <p aria-live="polite" className="text-sm text-slate-600" role="status">
+          Showing {displayedActivities.length} of {currentListing.pagination.total}{' '}
+          activities.
+        </p>
+      )}
+
+      {loading && !currentListing && (
+        <p
+          aria-live="polite"
+          className="rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-800"
+          role="status"
+        >
+          Loading Deal activity…
+        </p>
+      )}
+
+      {error && !currentListing && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+          role="alert"
+        >
+          <span>{error}</span>
+          <button
+            className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2 focus:outline-none focus:ring-4 focus:ring-rose-200"
+            onClick={retryCurrentRequest}
+            type="button"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {!loading && !error && currentListing && displayedActivities.length === 0 && (
+        <p
+          aria-live="polite"
+          className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-sm text-slate-600 shadow-sm"
+          role="status"
+        >
+          No Deal activity matches these filters.
+        </p>
+      )}
+
+      {displayedActivities.length > 0 && (
+        <ol aria-label="Deal activity, oldest first" className="space-y-4">
+          {displayedActivities.map((activity) => (
+            <li
+              className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+              key={activity.id}
+            >
+              <article aria-labelledby={`activity-heading-${activity.id}`}>
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">
+                      {getActivityTypeLabel(activity.type)}
+                    </p>
+                    <h2
+                      className="mt-1 text-lg font-semibold text-slate-900"
+                      id={`activity-heading-${activity.id}`}
+                    >
+                      <button
+                        aria-label={`Open Deal: ${activity.dealTitle}`}
+                        className="text-left underline decoration-blue-300 underline-offset-4 hover:text-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                        onClick={() =>
+                          onOpenDeal({
+                            id: activity.dealId,
+                            ownerSalesRepId: activity.ownerSalesRepId,
+                            companyName: activity.companyName,
+                          })
+                        }
+                        type="button"
+                      >
+                        {activity.dealTitle}
+                      </button>
+                    </h2>
+                    <p className="mt-1 break-all text-xs text-slate-500">
+                      Deal ID: {activity.dealId}
+                    </p>
+                  </div>
+                  <time
+                    className="shrink-0 text-sm text-slate-500"
+                    dateTime={activity.createdAt}
+                  >
+                    {formatCompanyDate(activity.createdAt)}
+                  </time>
+                </div>
+
+                <p className="mt-4 text-sm text-slate-600">
+                  By{' '}
+                  <span className="font-medium text-slate-800">
+                    {activity.actor.name ?? `User ${activity.actor.id}`}
+                  </span>
+                </p>
+
+                {(activity.type === 'STAGE_CHANGED' ||
+                  activity.type === 'STAGE_MOVED_BACK' ||
+                  activity.type === 'DEAL_REOPENED') && (
+                  <p className="mt-3 text-sm text-slate-700">
+                    Stage: {activity.fromStage ?? 'Not recorded'} to{' '}
+                    {activity.toStage ?? 'Not recorded'}
+                  </p>
+                )}
+                {activity.type === 'DEAL_CREATED' && activity.toStage && (
+                  <p className="mt-3 text-sm text-slate-700">
+                    Initial stage: {activity.toStage}
+                  </p>
+                )}
+                {activity.type === 'STAGE_MOVED_BACK' && activity.reason && (
+                  <p className="mt-2 whitespace-pre-wrap break-words text-sm text-slate-600">
+                    Reason: {activity.reason}
+                  </p>
+                )}
+                {activity.type === 'OWNER_REASSIGNED' && (
+                  <p className="mt-3 break-all text-sm text-slate-700">
+                    Owner: {activity.previousOwnerId ?? 'Not recorded'} to{' '}
+                    {activity.newOwnerId ?? 'Not recorded'}
+                  </p>
+                )}
+                {activity.type === 'NOTE_ADDED' && activity.note && (
+                  <blockquote className="mt-3 whitespace-pre-wrap break-words rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-700">
+                    {activity.note}
+                  </blockquote>
+                )}
+              </article>
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {loadMoreError && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+          role="alert"
+        >
+          <span>{loadMoreError}</span>
+          <button
+            className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2 focus:outline-none focus:ring-4 focus:ring-rose-200"
+            onClick={retryCurrentRequest}
+            type="button"
+          >
+            Retry Load More
+          </button>
+        </div>
+      )}
+
+      {loadingMore && (
+        <p aria-live="polite" className="text-center text-sm text-slate-600" role="status">
+          Loading more activity…
+        </p>
+      )}
+
+      {currentListing &&
+        currentListing.pagination.page < currentListing.pagination.totalPages &&
+        !loadMoreError && (
+          <button
+            className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+            disabled={loadingMore}
+            onClick={loadMore}
+            type="button"
+          >
+            {loadingMore ? 'Loading more activity…' : 'Load more activity'}
+          </button>
+        )}
+    </section>
+  )
+}
+
 interface DashboardViewProps {
   user: SafeUser
   sessionToken: string | null
@@ -6659,6 +9237,334 @@ interface DashboardViewProps {
   onDismissAlert: (alert: PastDueAlert) => void
   onLogout: () => void
   onSessionExpired: () => void
+}
+
+const OPEN_DEALS_CSV_HEADER =
+  'dealId,title,companyName,ownerSalesRepId,stage,value,expectedCloseDate\r\n'
+
+function getCsvDownloadFilename(contentDisposition: string | null): string {
+  const encodedMatch = contentDisposition
+    ? /(?:^|;)\s*filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i.exec(contentDisposition)
+    : null
+  const filenameMatch = contentDisposition
+    ? /(?:^|;)\s*filename\s*=\s*(?:"([^"]*)"|([^;]*))/i.exec(contentDisposition)
+    : null
+  let filename = (filenameMatch?.[1] ?? filenameMatch?.[2] ?? '').trim()
+
+  if (encodedMatch) {
+    const encodedFilename = encodedMatch[1].trim().replace(/^"|"$/g, '')
+    try {
+      filename = decodeURIComponent(encodedFilename)
+    } catch {
+      if (!filename) filename = encodedFilename
+    }
+  }
+
+  const safeFilename = filename.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim()
+  return safeFilename && safeFilename !== '.' && safeFilename !== '..'
+    ? safeFilename
+    : 'deals.csv'
+}
+
+interface ReportsModuleProps {
+  dashboard: DashboardResponse | null
+  loading: boolean
+  error: string
+  onRetry: () => void
+  sessionToken: string | null
+  onSessionExpired: () => void
+}
+
+function ReportsModule({
+  dashboard,
+  loading,
+  error,
+  onRetry,
+  sessionToken,
+  onSessionExpired,
+}: ReportsModuleProps) {
+  const [isDownloading, setIsDownloading] = useState(false)
+  const [exportError, setExportError] = useState('')
+  const [exportSuccess, setExportSuccess] = useState('')
+  const exportControllerRef = useRef<AbortController | null>(null)
+  const exportingRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      exportControllerRef.current?.abort()
+      exportControllerRef.current = null
+    }
+  }, [])
+
+  async function downloadOpenDealsCsv() {
+    if (exportingRef.current || !sessionToken) return
+
+    exportingRef.current = true
+    const controller = new AbortController()
+    exportControllerRef.current = controller
+    setIsDownloading(true)
+    setExportError('')
+    setExportSuccess('')
+
+    try {
+      const response = await fetch(`${apiBaseUrl}/deals/export.csv`, {
+        headers: {
+          Accept: 'text/csv',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        signal: controller.signal,
+      })
+
+      if (controller.signal.aborted || !mountedRef.current) return
+      if (response.status === 401) {
+        onSessionExpired()
+        return
+      }
+      if (!response.ok) {
+        let payload: unknown = null
+        try {
+          payload = await response.json()
+        } catch {
+          payload = null
+        }
+        const message =
+          isRecord(payload) && typeof payload.error === 'string'
+            ? payload.error
+            : 'The CSV export could not be completed.'
+        throw new ApiError(message, response.status)
+      }
+
+      const contentType = response.headers
+        .get('content-type')
+        ?.split(';', 1)[0]
+        .trim()
+        .toLowerCase()
+      if (contentType !== 'text/csv') {
+        throw new Error('The server returned an unexpected export format.')
+      }
+
+      const blob = await response.blob()
+      if (controller.signal.aborted || !mountedRef.current) return
+      const header = await blob.slice(0, OPEN_DEALS_CSV_HEADER.length).text()
+      if (controller.signal.aborted || !mountedRef.current) return
+      if (header !== OPEN_DEALS_CSV_HEADER) {
+        throw new Error('The server returned an unexpected CSV report.')
+      }
+
+      const filename = getCsvDownloadFilename(
+        response.headers.get('content-disposition'),
+      )
+      const objectUrl = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = filename
+      link.hidden = true
+      try {
+        document.body.appendChild(link)
+        link.click()
+      } finally {
+        link.remove()
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+      }
+      setExportSuccess(`CSV export downloaded as ${filename}.`)
+    } catch (requestError) {
+      if (controller.signal.aborted || !mountedRef.current) return
+      if (requestError instanceof ApiError && requestError.status === 401) {
+        onSessionExpired()
+        return
+      }
+      setExportError(
+        getNetworkErrorMessage(
+          requestError,
+          'Unable to download the open Deals report. Check your connection and try again.',
+        ),
+      )
+    } finally {
+      exportingRef.current = false
+      if (exportControllerRef.current === controller) {
+        exportControllerRef.current = null
+      }
+      if (mountedRef.current) setIsDownloading(false)
+    }
+  }
+
+  return (
+    <section aria-labelledby="reports-heading" className="space-y-6">
+      <header>
+        <p className="text-sm font-semibold text-blue-700">Reporting</p>
+        <h1
+          className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl"
+          id="reports-heading"
+        >
+          Reports
+        </h1>
+        <p className="mt-2 text-sm text-slate-600">
+          Review your accessible open Deals and export the current report.
+        </p>
+      </header>
+
+      <section
+        aria-labelledby="reports-overview-heading"
+        className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+      >
+        <h2 className="text-base font-semibold text-slate-900" id="reports-overview-heading">
+          Reports overview
+        </h2>
+        <p className="mt-1 text-sm text-slate-500">
+          Counts and exports follow the Deal access granted to your account.
+        </p>
+      </section>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section
+          aria-labelledby="open-deals-report-heading"
+          className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h2
+                className="text-base font-semibold text-slate-900"
+                id="open-deals-report-heading"
+              >
+                Open Deals
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Open Deal count and downloadable CSV report.
+              </p>
+            </div>
+            <div className="min-w-28 rounded-lg bg-blue-50 px-4 py-3 text-right">
+              <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">
+                Total open
+              </p>
+              <p className="mt-1 text-2xl font-bold tabular-nums text-blue-900">
+                {dashboard ? dashboard.openDeals.count.toLocaleString() : '—'}
+              </p>
+            </div>
+          </div>
+
+          {loading && !dashboard && (
+            <p aria-live="polite" className="mt-5 text-sm text-slate-600" role="status">
+              Loading the open Deals report…
+            </p>
+          )}
+          {loading && dashboard && (
+            <p aria-live="polite" className="mt-5 text-sm text-slate-600" role="status">
+              Refreshing the open Deals count…
+            </p>
+          )}
+          {error && (
+            <div
+              className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+              role="alert"
+            >
+              <span>{error}</span>
+              <button
+                className="rounded-md px-2 py-1 font-semibold underline underline-offset-2"
+                onClick={onRetry}
+                type="button"
+              >
+                Retry count
+              </button>
+            </div>
+          )}
+          {!loading && !error && !dashboard && (
+            <div className="mt-5 rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-600">
+              The report count is not available.
+              <button
+                className="ml-2 font-semibold text-blue-700 underline underline-offset-2"
+                onClick={onRetry}
+                type="button"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          {dashboard && (
+            <p className="mt-5 rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-600">
+              {error
+                ? 'Showing the last available count; the latest refresh failed.'
+                : loading
+                  ? 'Showing the last available count while the report refreshes.'
+                  : dashboard.openDeals.count === 0
+                    ? 'No open Deals are currently available to your account.'
+                    : 'The count reflects open Deals currently available to your account.'}
+            </p>
+          )}
+
+          <div className="mt-5 flex flex-wrap items-center gap-3">
+            <button
+              aria-busy={isDownloading}
+              className="inline-flex items-center justify-center rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+              disabled={!sessionToken || isDownloading}
+              onClick={() => void downloadOpenDealsCsv()}
+              type="button"
+            >
+              {isDownloading
+                ? 'Downloading…'
+                : exportError
+                  ? 'Retry CSV export'
+                  : 'Export open Deals CSV'}
+            </button>
+            <p className="text-xs text-slate-500">
+              Includes open Deals only. WON and LOST Deals are excluded.
+            </p>
+          </div>
+          {!sessionToken && (
+            <p className="mt-3 text-sm text-rose-700" role="alert">
+              Your session is no longer available. Sign in again to export.
+            </p>
+          )}
+          {!isDownloading && !exportSuccess && !exportError && sessionToken && (
+            <p aria-live="polite" className="mt-3 text-sm text-slate-500" role="status">
+              Ready to export the current open Deals report.
+            </p>
+          )}
+          {isDownloading && (
+            <p aria-live="polite" className="mt-3 text-sm text-slate-600" role="status">
+              Preparing your CSV download…
+            </p>
+          )}
+          {exportSuccess && (
+            <p aria-live="polite" className="mt-3 text-sm text-emerald-700" role="status">
+              {exportSuccess}
+            </p>
+          )}
+          {exportError && (
+            <p className="mt-3 text-sm text-rose-700" role="alert">
+              {exportError}
+            </p>
+          )}
+        </section>
+
+        <section
+          aria-labelledby="weighted-pipeline-heading"
+          className="rounded-xl border border-violet-200 bg-white p-5 shadow-sm sm:p-6"
+        >
+          <p className="text-xs font-semibold uppercase tracking-wide text-violet-700">
+            Specification pending
+          </p>
+          <h2
+            className="mt-2 text-base font-semibold text-slate-900"
+            id="weighted-pipeline-heading"
+          >
+            Weighted pipeline
+          </h2>
+          <p className="mt-2 text-sm leading-6 text-slate-600">
+            Weighted values are not calculated because an authoritative stage
+            probability map and rounding rules have not been provided.
+          </p>
+          {dashboard?.weightedPipelineValue.reason && (
+            <p className="mt-3 rounded-lg bg-violet-50 px-4 py-3 text-sm text-violet-900">
+              {dashboard.weightedPipelineValue.reason}
+            </p>
+          )}
+        </section>
+      </div>
+    </section>
+  )
 }
 
 function DashboardView({
@@ -6682,6 +9588,22 @@ function DashboardView({
 }: DashboardViewProps) {
   const [activeModule, setActiveModule] = useState<AppModule>('dashboard')
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
+  const [initialCompanyId, setInitialCompanyId] = useState<string | null>(null)
+  const [initialDeal, setInitialDeal] = useState<DealSelection | null>(null)
+  const clearInitialCompany = useCallback(() => setInitialCompanyId(null), [])
+  const clearInitialDeal = useCallback(() => setInitialDeal(null), [])
+  const openCompanyDetails = useCallback((companyId: string) => {
+    setInitialCompanyId(companyId)
+    setInitialDeal(null)
+    setActiveModule('companies')
+    setMobileNavigationOpen(false)
+  }, [])
+  const openDealDetails = useCallback((deal: DealSelection) => {
+    setInitialDeal(deal)
+    setInitialCompanyId(null)
+    setActiveModule('deals')
+    setMobileNavigationOpen(false)
+  }, [])
   const activeModuleLabel =
     APP_NAVIGATION.find((item) => item.id === activeModule)?.label ?? 'Dashboard'
   const stageCounts = OPEN_STAGES.map((stage) => ({
@@ -6699,6 +9621,11 @@ function DashboardView({
     weeklyCounts.every((count) => count === 0)
 
   function navigateToModule(module: AppModule) {
+    setInitialCompanyId(null)
+    setInitialDeal(null)
+    if (module === 'reports' && activeModule !== 'reports' && sessionToken) {
+      onRetry()
+    }
     setActiveModule(module)
     setMobileNavigationOpen(false)
   }
@@ -7015,6 +9942,8 @@ function DashboardView({
             </>
           ) : activeModule === 'companies' ? (
             <CompaniesModule
+              initialCompanyId={initialCompanyId}
+              onInitialCompanyHandled={clearInitialCompany}
               onSessionExpired={onSessionExpired}
               sessionToken={sessionToken}
               user={user}
@@ -7023,6 +9952,8 @@ function DashboardView({
             <DealsModule
               key="deals"
               onSessionExpired={onSessionExpired}
+              initialDeal={initialDeal}
+              onInitialDealHandled={clearInitialDeal}
               sessionToken={sessionToken}
               user={user}
               view="deals"
@@ -7031,9 +9962,34 @@ function DashboardView({
             <DealsModule
               key="pipeline"
               onSessionExpired={onSessionExpired}
+              initialDeal={null}
+              onInitialDealHandled={clearInitialDeal}
               sessionToken={sessionToken}
               user={user}
               view="pipeline"
+            />
+          ) : activeModule === 'collaborators' ? (
+            <CollaboratorsModule
+              onOpenCompany={openCompanyDetails}
+              onOpenDeal={openDealDetails}
+              onSessionExpired={onSessionExpired}
+              sessionToken={sessionToken}
+              user={user}
+            />
+          ) : activeModule === 'activity' ? (
+            <ActivityModule
+              onOpenDeal={openDealDetails}
+              onSessionExpired={onSessionExpired}
+              sessionToken={sessionToken}
+            />
+          ) : activeModule === 'reports' ? (
+            <ReportsModule
+              dashboard={dashboard}
+              error={error}
+              loading={loading}
+              onRetry={onRetry}
+              onSessionExpired={onSessionExpired}
+              sessionToken={sessionToken}
             />
           ) : (
             <ModulePlaceholder module={activeModule} />
@@ -7239,6 +10195,7 @@ function App() {
       return
     }
 
+    const token = sessionToken
     let active = true
     const sessionGeneration = alertsSessionGenerationRef.current
 
@@ -7262,7 +10219,7 @@ function App() {
 
       try {
         const payload = await requestJson('/alerts/past-due', {
-          token: sessionToken,
+          token,
           signal: controller.signal,
         })
         if (!isPastDueAlertsResponse(payload)) {

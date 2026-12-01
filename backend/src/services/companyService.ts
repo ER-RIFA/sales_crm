@@ -4,6 +4,7 @@ import { CompanyCollaborator } from '../models/CompanyCollaborator.ts'
 import { User, type UserRole } from '../models/User.ts'
 import { HttpError } from '../errors/HttpError.ts'
 import type { SafeCollaborator } from '../types/collaboration.ts'
+import { listSalesRepOptions, type SalesRepOption } from './userService.ts'
 import type { AddCollaboratorInput } from '../validators/collaboratorValidators.ts'
 import type {
   CreateCompanyInput,
@@ -267,6 +268,22 @@ export async function listCompanyCollaborators(
     .select('salesRep permission')
     .sort({ createdAt: 1 })
   return collaborators.map(toSafeCollaborator)
+}
+
+export async function listCompanyCollaboratorOptions(
+  companyId: string,
+  auth: CompanyAuth,
+): Promise<SalesRepOption[]> {
+  const company = await findManageableCompany(companyId, auth)
+  const [collaboratorIds, users] = await Promise.all([
+    CompanyCollaborator.distinct('salesRep', { company: company._id }),
+    listSalesRepOptions(),
+  ])
+  const excludedIds = new Set([
+    company.ownerSalesRep.toString().toLowerCase(),
+    ...collaboratorIds.map((id) => id.toString().toLowerCase()),
+  ])
+  return users.filter((user) => !excludedIds.has(user.id.toLowerCase()))
 }
 
 export async function addCompanyCollaborator(

@@ -10,6 +10,7 @@ import {
   getDealRecord,
   listDealCollaboratorRecords,
   listDealCollaboratorOptionsRecord,
+  listDealActivityFeedRecords,
   listDealActivityRecords,
   listDealRecords,
   removeDealCollaboratorRecord,
@@ -24,6 +25,7 @@ export const dealRoutes = Router()
 
 dealRoutes.post('/', authenticate, createDealRecord)
 dealRoutes.get('/', authenticate, listDealRecords)
+dealRoutes.get('/activity', authenticate, listDealActivityFeedRecords)
 dealRoutes.post(
   '/bulk/reassign',
   authenticate,
