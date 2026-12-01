@@ -259,11 +259,7 @@ interface DashboardResponse {
       count: number
     }>
   }
-  weightedPipelineValue: {
-    status: 'pending'
-    value: null
-    reason: string
-  }
+  weightedPipelineValue: { value: string }
   dealsWonThisMonth: number
   dealsLostThisMonth: number
   dealsWonPerWeek: Array<{ weekStart: string; count: number }>
@@ -825,9 +821,7 @@ function isDashboardResponse(value: unknown): value is DashboardResponse {
         isCount(row.count),
     ) &&
     isRecord(weightedPipelineValue) &&
-    weightedPipelineValue.status === 'pending' &&
-    weightedPipelineValue.value === null &&
-    typeof weightedPipelineValue.reason === 'string' &&
+    isDecimalString(weightedPipelineValue.value) &&
     isCount(value.dealsWonThisMonth) &&
     isCount(value.dealsLostThisMonth) &&
     isUnknownArray(dealsWonPerWeek) &&
@@ -9240,7 +9234,7 @@ interface DashboardViewProps {
 }
 
 const OPEN_DEALS_CSV_HEADER =
-  'dealId,title,companyName,ownerSalesRepId,stage,value,expectedCloseDate\r\n'
+  'dealId,title,companyName,ownerSalesRepId,stage,value,stageWeightedValue,expectedCloseDate\r\n'
 
 function getCsvDownloadFilename(contentDisposition: string | null): string {
   const encodedMatch = contentDisposition
@@ -9544,7 +9538,7 @@ function ReportsModule({
           className="rounded-xl border border-violet-200 bg-white p-5 shadow-sm sm:p-6"
         >
           <p className="text-xs font-semibold uppercase tracking-wide text-violet-700">
-            Specification pending
+            Project probability assumption
           </p>
           <h2
             className="mt-2 text-base font-semibold text-slate-900"
@@ -9553,12 +9547,17 @@ function ReportsModule({
             Weighted pipeline
           </h2>
           <p className="mt-2 text-sm leading-6 text-slate-600">
-            Weighted values are not calculated because an authoritative stage
-            probability map and rounding rules have not been provided.
+            Exact decimal total for visible open Deals, weighted by stage.
+            Deal values remain Decimal128; scaled integer arithmetic avoids
+            floating-point conversion. The probability mapping is a project
+            assumption, not a percentage specified by the assignment.
           </p>
-          {dashboard?.weightedPipelineValue.reason && (
-            <p className="mt-3 rounded-lg bg-violet-50 px-4 py-3 text-sm text-violet-900">
-              {dashboard.weightedPipelineValue.reason}
+          <p className="mt-4 text-3xl font-bold tabular-nums text-violet-900">
+            {dashboard ? `$${dashboard.weightedPipelineValue.value}` : '—'}
+          </p>
+          {dashboard?.openDeals.count === 0 && (
+            <p className="mt-2 text-sm text-slate-500">
+              No open Deals; weighted pipeline is zero.
             </p>
           )}
         </section>
@@ -9809,8 +9808,8 @@ function DashboardView({
               />
               <MetricCard
                 label="Weighted Pipeline Value"
-                value="Pending"
-                supportingText={dashboard.weightedPipelineValue.reason}
+                value={`$${dashboard.weightedPipelineValue.value}`}
+                supportingText="Visible open Deals weighted by stage"
                 accent="violet"
               />
               <MetricCard

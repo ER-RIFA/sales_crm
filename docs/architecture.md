@@ -168,26 +168,41 @@ Manager/owner/Deal-collaborator visibility as discovery. It excludes `WON` and
 Company collaboration. CSV text is quoted and escaped, and user-controlled
 text that could be interpreted as a spreadsheet formula is prefixed safely.
 Decimal128 values are emitted as strings without JavaScript `Number`
-conversion. The CSV currently omits weighted values because no authoritative
-stage probability mapping or rounding rule has been supplied.
+conversion. The stream includes a `stageWeightedValue` column calculated with
+the shared exact decimal helper. It uses scaled `BigInt` arithmetic because
+MongoDB Decimal128 multiplication is limited to 34 significant digits and can
+round some otherwise valid Deal values. The project probability assumptions
+are documented in `docs/decisions.md`; the assignment did not specify
+numerical probabilities.
 
 The Reports navigation reuses `GET /api/dashboard` for the authorized open
-Deal count and `GET /api/deals/export.csv` for downloads; it does not duplicate
-Deal queries or generate CSV in the browser. The CSV response's content type,
-header, and optional filename are checked before download, and failed downloads
-can be retried. Weighted pipeline values remain explicitly pending until an
-authoritative stage probability map and rounding rules are supplied.
+Deal count and weighted total and `GET /api/deals/export.csv` for downloads; it
+does not duplicate Deal queries, calculate weights, or generate CSV in the
+browser. The CSV response's content type, header, and optional filename are
+checked before download, and failed downloads can be retried.
 
 `GET /api/dashboard` is an authenticated, read-only endpoint backed by a
 dedicated dashboard service. It reports the visible open Deal count and
-breakdowns by stage and owner, current-month WON and LOST totals, and an
-eight-week WON chart. The service applies the shared Deal visibility pipeline
-before its aggregation facets and correlated DealActivity lookups. Managers
-see all Deals; Sales Reps see owned Deals and Deals with VIEW or EDIT Deal
-collaboration. Company-only collaboration grants no Deal visibility, and
-Company archival does not remove existing Deals. Deleted Deals are excluded,
-including their retained activity history, because historical lookups start
-from the visible Deal set.
+breakdowns by stage and owner, the weighted open-pipeline total as
+`weightedPipelineValue: { value: <decimal string> }`, current-month WON and
+LOST totals, and an eight-week WON chart. The service applies the shared Deal
+visibility pipeline before its aggregation facets and correlated DealActivity
+lookups. Managers see all Deals; Sales Reps see owned Deals and Deals with
+VIEW or EDIT Deal collaboration. Company-only collaboration grants no Deal
+visibility, and Company archival does not remove existing Deals. Deleted Deals
+are excluded, including their retained activity history, because historical
+lookups start from the visible Deal set.
+
+The shared `weightedPipeline` service holds the single stage probability map
+and exact scaled-`BigInt` decimal calculation. For the dashboard it streams
+the Decimal128 values from a visibility-scoped MongoDB aggregation cursor
+after excluding `WON` and `LOST`, then sums the exact results. CSV export uses
+the same calculation while streaming its rows. This avoids Decimal128
+arithmetic's 34-significant-digit rounding limit; no Deal value is converted
+to JavaScript `Number`, and no additional rounding rule is applied. Missing
+legacy stages use the existing `NEW` fallback. The probability percentages
+are approved project assumptions, not numerical percentages specified by the
+assignment.
 
 Reporting uses UTC. Monthly closure totals use the current month's half-open
 calendar interval from the first day at 00:00 UTC through (but not including)
@@ -196,9 +211,8 @@ Monday-start UTC buckets, including the current partial week, with empty
 weeks zero-filled. Closure counts use `STAGE_CHANGED` activities whose
 `toStage` is `WON` or `LOST`, and count distinct Deal IDs per outcome/month or
 per week. Reopening does not count; a later closure may count again in its
-later reporting period. Weighted pipeline value remains explicitly pending
-with a null value until authoritative stage probabilities and rounding rules
-are available; no probabilities or weighted amounts are inferred.
+later reporting period. Weighted pipeline calculation is separate from these
+historical closure metrics and does not change their counting rules.
 
 ## Past-due Deal alerts
 
@@ -248,7 +262,6 @@ transactional.
 Managers can reopen closed Deals by restoring the stored pre-closure stage;
 the reopening update and `DEAL_REOPENED` activity are transactional. Alerts
 are implemented as authenticated backend endpoints with owner-only persistent
-dismissal. The CSV export, Reports view, and bulk Deal operations are
-implemented; weighted-value export and dashboard weighting await authoritative
-probability and rounding rules. The Dashboard and past-due alert interfaces are
-implemented.
+dismissal. The CSV export, Reports view, bulk Deal operations, and weighted
+pipeline calculation are implemented. The Dashboard and past-due alert
+interfaces are implemented.

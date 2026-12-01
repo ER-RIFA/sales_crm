@@ -1,9 +1,10 @@
-import type { PipelineStage, Types } from 'mongoose'
+import { Types, type PipelineStage } from 'mongoose'
 import { Deal } from '../models/Deal.ts'
 import { DealActivity } from '../models/DealActivity.ts'
 import { User } from '../models/User.ts'
 import type { UserRole } from '../models/User.ts'
 import { addDealVisibilityStages } from './dealVisibility.ts'
+import { getWeightedPipelineTotal } from './weightedPipeline.ts'
 
 const OPEN_STAGES = ['NEW', 'QUALIFIED', 'PROPOSAL', 'NEGOTIATION'] as const
 const WEEK_MILLISECONDS = 7 * 24 * 60 * 60 * 1000
@@ -52,11 +53,7 @@ export interface DashboardResponse {
       count: number
     }>
   }
-  weightedPipelineValue: {
-    status: 'pending'
-    value: null
-    reason: string
-  }
+  weightedPipelineValue: { value: string }
   dealsWonThisMonth: number
   dealsLostThisMonth: number
   dealsWonPerWeek: Array<{ weekStart: string; count: number }>
@@ -266,7 +263,11 @@ export async function getDashboard(
     },
   })
 
-  const [result] = await Deal.aggregate<DashboardAggregationResult>(pipeline).allowDiskUse(true)
+  const [aggregationResults, weightedPipelineValue] = await Promise.all([
+    Deal.aggregate<DashboardAggregationResult>(pipeline).allowDiskUse(true).exec(),
+    getWeightedPipelineTotal(auth),
+  ])
+  const [result] = aggregationResults
   const stageCounts = new Map(
     (result?.byStage ?? []).map(({ _id, count }) => [_id, count] as const),
   )
@@ -292,11 +293,7 @@ export async function getDashboard(
         count: owner.count,
       })),
     },
-    weightedPipelineValue: {
-      status: 'pending',
-      value: null,
-      reason: 'Authoritative stage probabilities and rounding rules are unavailable.',
-    },
+    weightedPipelineValue: { value: weightedPipelineValue },
     dealsWonThisMonth: monthlyCounts.get('WON') ?? 0,
     dealsLostThisMonth: monthlyCounts.get('LOST') ?? 0,
     dealsWonPerWeek: Array.from({ length: WEEKS_TO_REPORT }, (_, weekIndex) => {

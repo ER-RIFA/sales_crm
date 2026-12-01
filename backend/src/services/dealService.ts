@@ -18,6 +18,7 @@ import {
   type DealStageTransitionError,
   validateDealStageTransition,
 } from '../types/dealLifecycle.ts'
+import { calculateWeightedDealValue } from './weightedPipeline.ts'
 import type { AddCollaboratorInput } from '../validators/collaboratorValidators.ts'
 import type {
   AddDealNoteInput,
@@ -540,6 +541,7 @@ function toDealCsvRow(deal: DealExportRow): string {
     csvCell(deal.ownerSalesRep.toString()),
     csvCell(effectiveStage(deal.stage)),
     csvCell(deal.value.toString()),
+    csvCell(calculateWeightedDealValue(deal.value.toString(), deal.stage)),
     csvCell(deal.expectedCloseDate.toISOString()),
   ].join(',')
 }
@@ -577,7 +579,7 @@ export async function* exportDealsCsv(auth: DealAuth): AsyncGenerator<string> {
     .allowDiskUse(true)
     .cursor({ batchSize: 100 })
   try {
-    yield 'dealId,title,companyName,ownerSalesRepId,stage,value,expectedCloseDate\r\n'
+    yield 'dealId,title,companyName,ownerSalesRepId,stage,value,stageWeightedValue,expectedCloseDate\r\n'
     for await (const deal of cursor) {
       yield `${toDealCsvRow(deal)}\r\n`
     }

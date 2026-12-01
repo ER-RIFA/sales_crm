@@ -171,10 +171,11 @@ user. Managers can export every open Deal; Sales Reps can export owned Deals and
 Deals on which they are collaborators. Company collaboration alone does not
 grant export access. Closed `WON` and `LOST` Deals are excluded; a legacy Deal
 without a stage is treated as `NEW`. The CSV contains Deal ID, title, Company
-name, owner ID, stage, exact Decimal128 value, and expected close date. Text
-cells are CSV-escaped and neutralized against spreadsheet formula injection.
-Weighted values are intentionally omitted until authoritative stage
-probabilities and rounding rules are provided; no probabilities are inferred.
+name, owner ID, stage, exact Decimal128 value, stage-weighted value, and
+expected close date. Text cells are CSV-escaped and neutralized against
+spreadsheet formula injection. The stage-weighted field uses the centralized
+exact decimal calculation and approved project assumptions documented in
+`docs/decisions.md`; the assignment did not specify numerical percentages.
 
 ### Dashboard endpoint
 
@@ -186,8 +187,9 @@ probabilities and rounding rules are provided; no probabilities are inferred.
   A missing legacy Deal stage is treated as `NEW`. Owner entries expose only
   `ownerSalesRepId`, `ownerName`, and `count`; missing or deleted User records
   have a null name, and a missing owner reference has null ID and name.
-- `weightedPipelineValue: { status: "pending", value: null, reason }` because
-  authoritative stage probabilities and rounding rules are unavailable.
+- `weightedPipelineValue: { value }`, where `value` is the exact decimal string
+  for the weighted total of visible open Deals only. An empty open pipeline
+  returns `"0"`.
 - `dealsWonThisMonth` and `dealsLostThisMonth`, counted from qualifying
   DealActivity events in the current UTC calendar month using
   `[monthStart, nextMonthStart)`.
@@ -201,13 +203,15 @@ EDIT Deal collaborator relationship. Company-only collaboration does not
 grant Deal visibility, and Company archival does not exclude existing Deals.
 Historical activity is correlated to this visible Deal stream, so Deals
 deleted from the Deal collection and their retained activities are excluded.
+The weighted total is calculated at request time; no weighted value is stored
+on Deal documents and no schema migration is required.
 
 Historical closure events are `STAGE_CHANGED` activities with `toStage` equal
 to `WON` or `LOST`; reopen, backward-stage, note, and Deal `updatedAt` changes
 do not count. Counts deduplicate Deal IDs per outcome per month and per week,
 so repeated closures in a period count once. A Deal may count again in a later
-period after it is reopened and closed again. Weighted pipeline remains
-pending; no stage probabilities or rounding rules are guessed.
+period after it is reopened and closed again. Weighted pipeline totals use the
+shared exact decimal calculation and do not alter historical closure counting.
 
 ### Past-due alert endpoints
 

@@ -2883,6 +2883,7 @@ test('CSV export streams only open visible Deals and escapes spreadsheet formula
   const manager = await createTestUser('MANAGER', 'deal-csv-manager@example.com')
   const owner = await createTestUser('SALES_REP', 'deal-csv-owner@example.com')
   const collaborator = await createTestUser('SALES_REP', 'deal-csv-collaborator@example.com')
+  const companyOnly = await createTestUser('SALES_REP', 'deal-csv-company-only@example.com')
   const unrelated = await createTestUser('SALES_REP', 'deal-csv-unrelated@example.com')
   const outsider = await createTestUser('SALES_REP', 'deal-csv-outsider@example.com')
   const formulaCompany = await createTestCompany(owner._id.toString(), '=1+2,"Company"')
@@ -2902,10 +2903,34 @@ test('CSV export streams only open visible Deals and escapes spreadsheet formula
     otherCompany._id.toString(),
     'NEW',
   )
+  const qualifiedDeal = await createDiscoveryDeal(
+    owner._id.toString(),
+    formulaCompany._id.toString(),
+    { title: 'Qualified Deal', value: '1000.00', stage: 'QUALIFIED' },
+  )
+  const maximumPrecisionDeal = await createDiscoveryDeal(
+    owner._id.toString(),
+    formulaCompany._id.toString(),
+    {
+      title: 'Maximum precision Deal',
+      value: '9999999999999999999999999999999999',
+      stage: 'QUALIFIED',
+    },
+  )
+  const negotiationDeal = await createDiscoveryDeal(
+    owner._id.toString(),
+    formulaCompany._id.toString(),
+    { title: 'Negotiation Deal', value: '1000.00', stage: 'NEGOTIATION' },
+  )
   const closedDeal = await createDealAtStage(
     owner._id.toString(),
     formulaCompany._id.toString(),
     'NEGOTIATION',
+  )
+  const lostDeal = await createDealAtStage(
+    owner._id.toString(),
+    formulaCompany._id.toString(),
+    'LOST',
   )
   const legacyDealId = new mongoose.default.Types.ObjectId()
   await mongoose.default.connection.collection('deals').insertOne({
@@ -2928,6 +2953,11 @@ test('CSV export streams only open visible Deals and escapes spreadsheet formula
     salesRep: collaborator._id,
     permission: 'VIEW',
   })
+  await CompanyCollaborator.create({
+    company: otherCompany._id,
+    salesRep: companyOnly._id,
+    permission: 'VIEW',
+  })
   await Deal.updateOne({ _id: closedDeal._id }, { $set: { stage: 'WON' } })
 
   const managerExport = await request(app)
@@ -2936,6 +2966,9 @@ test('CSV export streams only open visible Deals and escapes spreadsheet formula
   const collaboratorExport = await request(app)
     .get('/api/deals/export.csv')
     .set('Authorization', `Bearer ${bearerToken(collaborator)}`)
+  const companyOnlyExport = await request(app)
+    .get('/api/deals/export.csv')
+    .set('Authorization', `Bearer ${bearerToken(companyOnly)}`)
   const unrelatedExport = await request(app)
     .get('/api/deals/export.csv')
     .set('Authorization', `Bearer ${bearerToken(outsider)}`)
@@ -2943,27 +2976,79 @@ test('CSV export streams only open visible Deals and escapes spreadsheet formula
   assert.equal(managerExport.status, 200)
   assert.match(managerExport.headers['content-type'], /text\/csv/)
   assert.match(managerExport.headers['content-disposition'], /attachment/)
-  assert.match(managerExport.text, /^dealId,title,companyName,ownerSalesRepId,stage,value,expectedCloseDate\r\n/)
+  assert.match(
+    managerExport.text,
+    /^dealId,title,companyName,ownerSalesRepId,stage,value,stageWeightedValue,expectedCloseDate\r\n/,
+  )
   assert.ok(managerExport.text.includes(ownedDeal._id.toString()))
   assert.ok(managerExport.text.includes(collaboratorDeal._id.toString()))
   assert.ok(managerExport.text.includes(hiddenDeal._id.toString()))
+  assert.ok(managerExport.text.includes(qualifiedDeal._id.toString()))
+  assert.ok(managerExport.text.includes(maximumPrecisionDeal._id.toString()))
+  assert.ok(managerExport.text.includes(negotiationDeal._id.toString()))
   assert.ok(managerExport.text.includes(legacyDealId.toString()))
+  const expectedWeightedRows = [
+    {
+      dealId: ownedDeal._id.toString(),
+      stage: 'NEW',
+      value: '1234.5600',
+      weighted: '123.456000',
+    },
+    {
+      dealId: qualifiedDeal._id.toString(),
+      stage: 'QUALIFIED',
+      value: '1000.00',
+      weighted: '250.0000',
+    },
+    {
+      dealId: maximumPrecisionDeal._id.toString(),
+      stage: 'QUALIFIED',
+      value: maximumPrecisionDeal.value.toString(),
+      weighted: '2499999999999999999999999999999999.75',
+    },
+    {
+      dealId: collaboratorDeal._id.toString(),
+      stage: 'PROPOSAL',
+      value: '10.00',
+      weighted: '5.0000',
+    },
+    {
+      dealId: negotiationDeal._id.toString(),
+      stage: 'NEGOTIATION',
+      value: '1000.00',
+      weighted: '750.0000',
+    },
+  ]
+  for (const expected of expectedWeightedRows) {
+    const row = managerExport.text
+      .split('\r\n')
+      .find((csvRow: string) => csvRow.startsWith(`"${expected.dealId}",`))
+    assert.ok(row)
+    assert.ok(
+      row.includes(
+        `"${expected.stage}","${expected.value}","${expected.weighted}"`,
+      ),
+    )
+  }
   const legacyRow = managerExport.text
     .split('\r\n')
     .find((row: string) => row.includes(legacyDealId.toString()))
   assert.ok(legacyRow)
   assert.ok(legacyRow.includes('"Legacy open Deal"'))
-  assert.ok(legacyRow.includes('"NEW","15.000","2030-10-25T00:00:00.000Z"'))
+  assert.ok(legacyRow.includes('"NEW","15.000","1.50000","2030-10-25T00:00:00.000Z"'))
   assert.ok(!managerExport.text.includes(closedDeal._id.toString()))
+  assert.ok(!managerExport.text.includes(lostDeal._id.toString()))
   assert.ok(managerExport.text.includes(`"'=1+1,""quoted"""`))
   assert.ok(managerExport.text.includes(`"'=1+2,""Company"""`))
   assert.ok(managerExport.text.includes('"1234.5600"'))
-  assert.ok(!managerExport.text.includes('weightedValue'))
 
   assert.equal(collaboratorExport.status, 200)
   assert.ok(collaboratorExport.text.includes(collaboratorDeal._id.toString()))
   assert.ok(!collaboratorExport.text.includes(ownedDeal._id.toString()))
   assert.ok(!collaboratorExport.text.includes(hiddenDeal._id.toString()))
+  assert.equal(companyOnlyExport.status, 200)
+  assert.ok(!companyOnlyExport.text.includes(collaboratorDeal._id.toString()))
+  assert.ok(!companyOnlyExport.text.includes(hiddenDeal._id.toString()))
   assert.equal(unrelatedExport.status, 200)
   assert.ok(!unrelatedExport.text.includes(collaboratorDeal._id.toString()))
   assert.ok(!unrelatedExport.text.includes(hiddenDeal._id.toString()))

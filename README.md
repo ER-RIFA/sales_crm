@@ -26,9 +26,10 @@ verification against an unavailable external acceptance rubric.
 - **Activity:** Deal creation, stage changes, reopening, ownership reassignment,
   and notes are recorded as Deal activity. Users with Deal read access can view
   its history; a paginated activity feed supports filters.
-- **Dashboard and alerts:** visible open-Deal counts and breakdowns, monthly
-  closed-Deal totals, an eight-week won chart, and past-due alerts with
-  owner-only dismissal.
+- **Dashboard and alerts:** visible open-Deal counts and breakdowns, an exact
+  weighted pipeline total calculated without floating-point arithmetic,
+  monthly closed-Deal totals, an eight-week won chart, and past-due alerts
+  with owner-only dismissal.
 - **Reports and exports:** report views use the dashboard API and download an
   authenticated CSV export of visible open Deals.
 - **Bulk operations:** Managers can bulk-reassign Deals; users with the
@@ -158,16 +159,28 @@ append-only through the Mongoose model.
 The dashboard reports open Deals visible to the requesting user, breakdowns by
 stage and owner, current UTC-month WON/LOST totals, and eight Monday-start UTC
 weekly WON buckets. Historical closure totals are derived from Deal activity.
-Weighted pipeline value is explicitly pending because no authoritative stage
-probabilities and rounding rules are defined.
+It also returns the exact decimal weighted total for all visible open Deals,
+calculated from their Decimal128 values. The probability percentages below
+are approved project assumptions; the assignment did not specify numerical
+percentages.
+
+| Stage | Assumed probability |
+|-------|---------------------|
+| `NEW` | 10% |
+| `QUALIFIED` | 25% |
+| `PROPOSAL` | 50% |
+| `NEGOTIATION` | 75% |
+| `WON` | 100% |
+| `LOST` | 0% |
 
 Past-due alerts use Deal visibility rules. A Deal becomes past due at the start
 of the UTC day after its expected close date; only its current owner may
 dismiss it. Dismissal is kept as internal Deal context, is idempotent, and
 does not create Deal activity or update the Deal timestamp.
 
-Reports reuse the dashboard endpoint and the CSV download endpoint. Bulk
-requests accept 1–100 unique Deal IDs and return a result for each Deal.
+Reports reuse the dashboard endpoint for the authorized open-Deal count and
+weighted total, and the CSV download endpoint for exports. Bulk requests accept
+1–100 unique Deal IDs and return a result for each Deal.
 Each item uses its own transaction, so one rejection does not roll back other
 successful items in the same request.
 
@@ -176,10 +189,11 @@ successful items in the same request.
 `GET /api/deals/export.csv` streams only open Deals visible to the
 authenticated user. `WON` and `LOST` Deals are excluded; a missing legacy stage
 is treated as `NEW`. The export includes Deal ID, title, Company name, owner
-ID, stage, exact Decimal128 value, and expected close date. CSV fields are
-escaped, and potentially formula-interpreted user text is neutralized.
-Weighted values are not exported because authoritative probability and
-rounding rules are not available.
+ID, stage, exact Decimal128 value, stage-weighted value, and expected close
+date. CSV fields are escaped, and potentially formula-interpreted user text is
+neutralized. The stage-weighted value uses the centralized project probability
+assumptions and exact scaled-integer arithmetic, preserving the full decimal
+result without JavaScript floating-point conversion.
 
 ## Local setup
 
@@ -236,5 +250,6 @@ The workspaces can also be started independently with
 
 The last confirmed backend test run in the project history was after Stage 14:
 127 passed, 0 failed, and 0 skipped. Stages 15 and 16 did not change backend
-files. No new test run is claimed for this documentation update.
+files. Stage 20 adds backend implementation and tests; no subsequent test run
+is claimed because execution awaits explicit authorization.
 

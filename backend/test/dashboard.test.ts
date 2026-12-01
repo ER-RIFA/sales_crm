@@ -20,6 +20,10 @@ let DealCollaborator: typeof import('../src/models/DealCollaborator.ts').DealCol
 let CompanyCollaborator: typeof import('../src/models/CompanyCollaborator.ts').CompanyCollaborator
 let connectToDatabase: typeof import('../src/database.ts').connectToDatabase
 let getDashboard: typeof import('../src/services/dashboardService.ts').getDashboard
+let STAGE_PROBABILITIES: typeof import('../src/services/weightedPipeline.ts').STAGE_PROBABILITIES
+let calculateWeightedDealValue:
+  typeof import('../src/services/weightedPipeline.ts').calculateWeightedDealValue
+let ExactWeightedTotal: typeof import('../src/services/weightedPipeline.ts').ExactWeightedTotal
 let mongoose: typeof import('mongoose')
 let bcrypt: typeof import('bcryptjs')
 
@@ -39,6 +43,7 @@ before(async () => {
     dealCollaboratorModule,
     companyCollaboratorModule,
     dashboardModule,
+    weightedPipelineModule,
   ] = await Promise.all([
     import('../src/app.ts'),
     import('../src/database.ts'),
@@ -49,6 +54,7 @@ before(async () => {
     import('../src/models/DealCollaborator.ts'),
     import('../src/models/CompanyCollaborator.ts'),
     import('../src/services/dashboardService.ts'),
+    import('../src/services/weightedPipeline.ts'),
   ])
   app = appModule.app
   connectToDatabase = databaseModule.connectToDatabase
@@ -59,6 +65,9 @@ before(async () => {
   DealCollaborator = dealCollaboratorModule.DealCollaborator
   CompanyCollaborator = companyCollaboratorModule.CompanyCollaborator
   getDashboard = dashboardModule.getDashboard
+  STAGE_PROBABILITIES = weightedPipelineModule.STAGE_PROBABILITIES
+  calculateWeightedDealValue = weightedPipelineModule.calculateWeightedDealValue
+  ExactWeightedTotal = weightedPipelineModule.ExactWeightedTotal
   mongoose = await import('mongoose')
   bcrypt = await import('bcryptjs')
   await connectToDatabase()
@@ -180,6 +189,59 @@ test('dashboard requires authentication', async () => {
   assert.equal(response.status, 401)
 })
 
+test('stage probabilities and exact weighted calculations cover all stages and precision cases', () => {
+  const expectedProbabilities = {
+    NEW: '0.10',
+    QUALIFIED: '0.25',
+    PROPOSAL: '0.50',
+    NEGOTIATION: '0.75',
+    WON: '1.00',
+    LOST: '0.00',
+  }
+  assert.deepEqual(STAGE_PROBABILITIES, expectedProbabilities)
+
+  const stageCases = [
+    { stage: 'NEW' as const, value: '1000.00', weighted: '100.0000' },
+    { stage: 'QUALIFIED' as const, value: '1000.00', weighted: '250.0000' },
+    { stage: 'PROPOSAL' as const, value: '1000.00', weighted: '500.0000' },
+    { stage: 'NEGOTIATION' as const, value: '1000.00', weighted: '750.0000' },
+    { stage: 'WON' as const, value: '1000.00', weighted: '1000.0000' },
+    { stage: 'LOST' as const, value: '1000.00', weighted: '0.0000' },
+  ]
+  assert.deepEqual(
+    Object.fromEntries(
+      stageCases.map(({ stage, value }) => [
+        stage,
+        calculateWeightedDealValue(value, stage),
+      ]),
+    ),
+    Object.fromEntries(stageCases.map(({ stage, weighted }) => [stage, weighted])),
+  )
+
+  assert.equal(calculateWeightedDealValue('0.0001', 'QUALIFIED'), '0.000025')
+  assert.equal(
+    calculateWeightedDealValue('900719925474099312345.00', 'QUALIFIED'),
+    '225179981368524828086.2500',
+  )
+  assert.equal(
+    calculateWeightedDealValue('9999999999999999999999999999999999', 'QUALIFIED'),
+    '2499999999999999999999999999999999.75',
+  )
+  assert.equal(
+    calculateWeightedDealValue('1E+30', 'PROPOSAL'),
+    '500000000000000000000000000000',
+  )
+  assert.equal(calculateWeightedDealValue('1E-7', 'QUALIFIED'), '0.000000025')
+  assert.equal(calculateWeightedDealValue('0', 'PROPOSAL'), '0.00')
+  assert.equal(calculateWeightedDealValue('10.00', undefined), '1.0000')
+
+  const total = new ExactWeightedTotal()
+  total.add('9999999999999999999999999999999999', 'QUALIFIED')
+  total.add('0.01', 'NEGOTIATION')
+  assert.equal(total.toString(), '2499999999999999999999999999999999.7575')
+  assert.equal(new ExactWeightedTotal().toString(), '0')
+})
+
 test('dashboard visibility includes Managers, owners, and VIEW/EDIT Deal collaborators only', async () => {
   const manager = await createTestUser('MANAGER', 'dashboard-access-manager@example.com')
   const owner = await createTestUser('SALES_REP', 'dashboard-access-owner@example.com')
@@ -221,6 +283,7 @@ test('dashboard visibility includes Managers, owners, and VIEW/EDIT Deal collabo
 
   assert.equal(managerDashboard.status, 200)
   assert.equal(managerDashboard.body.openDeals.count, 4)
+  assert.equal(managerDashboard.body.weightedPipelineValue.value, '4.0000')
   assert.equal(managerDashboard.body.dealsWonThisMonth, 4)
   assert.deepEqual(
     managerDashboard.body.openDeals.byOwner.map(
@@ -229,17 +292,22 @@ test('dashboard visibility includes Managers, owners, and VIEW/EDIT Deal collabo
     [owner._id.toString(), dealOwner._id.toString()].sort(),
   )
   assert.equal(ownerDashboard.body.openDeals.count, 1)
+  assert.equal(ownerDashboard.body.weightedPipelineValue.value, '1.0000')
   assert.equal(ownerDashboard.body.dealsWonThisMonth, 1)
   assert.deepEqual(ownerDashboard.body.openDeals.byOwner.map((row: { ownerSalesRepId: string }) => row.ownerSalesRepId), [
     owner._id.toString(),
   ])
   assert.equal(viewDashboard.body.openDeals.count, 1)
+  assert.equal(viewDashboard.body.weightedPipelineValue.value, '1.0000')
   assert.equal(viewDashboard.body.dealsWonThisMonth, 1)
   assert.equal(editDashboard.body.openDeals.count, 1)
+  assert.equal(editDashboard.body.weightedPipelineValue.value, '1.0000')
   assert.equal(editDashboard.body.dealsWonThisMonth, 1)
   assert.equal(companyOnlyDashboard.body.openDeals.count, 0)
+  assert.equal(companyOnlyDashboard.body.weightedPipelineValue.value, '0')
   assert.equal(companyOnlyDashboard.body.dealsWonThisMonth, 0)
   assert.equal(unrelatedDashboard.body.openDeals.count, 0)
+  assert.equal(unrelatedDashboard.body.weightedPipelineValue.value, '0')
   assert.equal(unrelatedDashboard.body.dealsWonThisMonth, 0)
   assert.deepEqual(unrelatedDashboard.body.openDeals.byStage, [
     { stage: 'NEW', count: 0 },
@@ -251,6 +319,71 @@ test('dashboard visibility includes Managers, owners, and VIEW/EDIT Deal collabo
     !JSON.stringify(viewDashboard.body).includes(companyOnlyDeal._id.toString()),
   )
   assert.ok(!JSON.stringify(unrelatedDashboard.body).includes(ownedDeal._id.toString()))
+})
+
+test('dashboard weighted pipeline is zero when there are no open Deals', async () => {
+  const manager = await createTestUser('MANAGER', 'dashboard-weight-empty-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'dashboard-weight-empty-owner@example.com')
+  const company = await createCompany(owner._id.toString())
+  await createDeal(owner._id.toString(), company._id.toString(), 'WON')
+  await createDeal(owner._id.toString(), company._id.toString(), 'LOST')
+
+  const response = await dashboardFor(manager)
+
+  assert.equal(response.status, 200)
+  assert.equal(response.body.openDeals.count, 0)
+  assert.deepEqual(response.body.weightedPipelineValue, { value: '0' })
+})
+
+test('dashboard sums full-precision weighted values without Decimal128 rounding', async () => {
+  const manager = await createTestUser('MANAGER', 'dashboard-weight-precision-manager@example.com')
+  const owner = await createTestUser('SALES_REP', 'dashboard-weight-precision-owner@example.com')
+  const company = await createCompany(owner._id.toString())
+  const maximumDecimal = '9999999999999999999999999999999999'
+
+  await Deal.create([
+    {
+      title: 'Full precision qualified Deal',
+      value: mongoose.default.Types.Decimal128.fromString(maximumDecimal),
+      expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+      ownerSalesRep: owner._id,
+      company: company._id,
+      stage: 'QUALIFIED',
+    },
+    {
+      title: 'Fractional negotiation Deal',
+      value: mongoose.default.Types.Decimal128.fromString('0.01'),
+      expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+      ownerSalesRep: owner._id,
+      company: company._id,
+      stage: 'NEGOTIATION',
+    },
+    {
+      title: 'Exponent-form Decimal128 Deal',
+      value: mongoose.default.Types.Decimal128.fromString('1E-7'),
+      expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+      ownerSalesRep: owner._id,
+      company: company._id,
+      stage: 'QUALIFIED',
+    },
+    {
+      title: 'Closed Deal does not contribute',
+      value: mongoose.default.Types.Decimal128.fromString(maximumDecimal),
+      expectedCloseDate: new Date('2030-10-25T00:00:00.000Z'),
+      ownerSalesRep: owner._id,
+      company: company._id,
+      stage: 'WON',
+    },
+  ])
+
+  const response = await dashboardFor(manager)
+
+  assert.equal(response.status, 200)
+  assert.equal(response.body.openDeals.count, 3)
+  assert.equal(
+    response.body.weightedPipelineValue.value,
+    '2499999999999999999999999999999999.757500025',
+  )
 })
 
 test('archived Company Deals remain visible and deleted Deals contribute no metrics', async () => {
@@ -313,6 +446,7 @@ test('open metrics include all stages, legacy NEW defaults, and safe owner summa
   const dashboard = await dashboardFor(manager)
   assert.equal(dashboard.status, 200)
   assert.equal(dashboard.body.openDeals.count, 7)
+  assert.equal(dashboard.body.weightedPipelineValue.value, '23.0000')
   assert.deepEqual(dashboard.body.openDeals.byStage, [
     { stage: 'NEW', count: 3 },
     { stage: 'QUALIFIED', count: 1 },
@@ -485,7 +619,7 @@ test('reopen events do not count and later closures count once in each reporting
   ])
 })
 
-test('weighted pipeline stays pending and owner response fields are allowlisted', async () => {
+test('weighted pipeline is a decimal string and owner response fields are allowlisted', async () => {
   const manager = await createTestUser('MANAGER', 'dashboard-contract-manager@example.com')
   const owner = await createTestUser('SALES_REP', 'dashboard-contract-owner@example.com')
   const company = await createCompany(owner._id.toString())
@@ -495,12 +629,7 @@ test('weighted pipeline stays pending and owner response fields are allowlisted'
   assert.equal(response.status, 200)
   assert.equal(response.body.timezone, 'UTC')
   assert.equal(typeof response.body.generatedAt, 'string')
-  assert.deepEqual(response.body.weightedPipelineValue, {
-    status: 'pending',
-    value: null,
-    reason: 'Authoritative stage probabilities and rounding rules are unavailable.',
-  })
-  assert.equal(response.body.weightedPipelineValue.value, null)
+  assert.deepEqual(response.body.weightedPipelineValue, { value: '1.0000' })
   assert.ok(!JSON.stringify(response.body).includes('passwordHash'))
   assert.ok(!JSON.stringify(response.body).includes('email'))
   assert.ok(!JSON.stringify(response.body).includes('"role"'))

@@ -58,25 +58,31 @@ of independent verification against every assignment requirement.
   Bulk operations use an independent transaction per Deal.
 - Past-due dismissal context is embedded in the Deal rather than stored in a
   separate Alert collection.
-- Weighted pipeline value remains pending; no stage probabilities or rounding
-  rules are inferred.
+- Weighted pipeline value uses one centralized stage-probability map and exact
+  scaled-integer arithmetic for visible open Deals and CSV export. Deal values
+  remain Decimal128; the calculation does not convert monetary values to
+  JavaScript `Number`. The percentages are approved project assumptions, not
+  numerical requirements supplied by the assignment, and no additional
+  rounding policy is applied.
 
 ## Testing status
 
 The last confirmed backend test run in the project history was after Stage 14:
 **127 passed, 0 failed, and 0 skipped**. Stages 15 and 16 did not modify
-backend files. This is the last confirmed result, not a test run performed for
-this submission or Stage 17.
+backend files. Stage 20 changes backend code and adds tests, but no later test
+run is claimed. This remains the last confirmed result, not a test run
+performed for Stage 20.
 
-Final independent review and validation remain pending. No new tests, builds,
-or typechecks were run as part of this documentation-only update.
+The new backend tests have not been executed; execution awaits explicit
+authorization. No builds, typechecks, frontend tests, workspace commands, or
+browser tests were run for Stage 20.
 
 ## Known limitations and unverified information
 
 - No live deployment URL or hosting configuration was verified.
 - No demo credentials are included.
-- Weighted pipeline values are pending authoritative stage probabilities and
-  rounding rules.
+- The weighted-pipeline probability percentages are explicit project
+  assumptions because the assignment did not provide numerical percentages.
 - The complete functional acceptance rubric was unavailable; conformance to
   requirements not represented in repository documentation could not be
   independently verified.
@@ -85,7 +91,7 @@ or typechecks were run as part of this documentation-only update.
 
 ## Suggested next steps
 
-Complete the pending independent review and validation. If weighted pipeline
-reporting is required, first establish authoritative stage probabilities and
-rounding rules, then implement and verify the calculation.
+After authorization, run the focused backend tests for the weighted-pipeline
+calculation, dashboard visibility, and CSV export, then complete final
+independent review and validation.
 

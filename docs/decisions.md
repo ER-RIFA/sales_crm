@@ -151,3 +151,22 @@
   removed with the Deal. Binding it to the relevant owner/date makes old
   dismissals ineffective after meaningful changes without resetting on
   no-op updates or reopening.
+
+## Decision 14 — Weighted pipeline probabilities
+
+- **Chose:** Use fixed stage probabilities of `NEW` 10%, `QUALIFIED` 25%,
+  `PROPOSAL` 50%, `NEGOTIATION` 75%, `WON` 100%, and `LOST` 0% for weighted
+  Deal values.
+- **Important distinction:** These percentages are approved project
+  assumptions for this implementation. The assignment did not numerically
+  specify stage probabilities.
+- **Chose:** Keep the probability map and exact decimal calculation centralized
+  and reuse them for the dashboard's visible open-pipeline total and the
+  streamed CSV's stage-weighted value. The dashboard total and CSV include
+  open Deals only; `WON` and `LOST` are excluded from those results.
+- **Why:** Deal values remain MongoDB Decimal128, but Decimal128 arithmetic has
+  34 significant digits; multiplying or summing valid values can exceed that
+  precision and round. The service streams Decimal128 values as decimal
+  strings and uses scaled `BigInt` arithmetic to preserve the exact result
+  without converting monetary values to JavaScript `Number`. Weighted values
+  are computed at request time and are not persisted on Deal documents.
