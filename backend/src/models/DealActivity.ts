@@ -69,24 +69,39 @@ dealActivitySchema.pre('save', function () {
   }
 })
 
-const queryMutationOperations = [
-  'update',
-  'updateOne',
-  'updateMany',
-  'findOneAndUpdate',
-  'replaceOne',
-  'findOneAndReplace',
-  'deleteOne',
-  'deleteMany',
-  'findOneAndDelete',
-  'findOneAndRemove',
-] as const
 
-for (const operation of queryMutationOperations) {
-  dealActivitySchema.pre(operation, function () {
-    throw appendOnlyError()
-  })
-}
+dealActivitySchema.pre('updateOne', function () {
+  throw appendOnlyError()
+})
+
+dealActivitySchema.pre('updateMany', function () {
+  throw appendOnlyError()
+})
+
+dealActivitySchema.pre('findOneAndUpdate', function () {
+  throw appendOnlyError()
+})
+
+dealActivitySchema.pre('replaceOne', function () {
+  throw appendOnlyError()
+})
+
+dealActivitySchema.pre('findOneAndReplace', function () {
+  throw appendOnlyError()
+})
+
+dealActivitySchema.pre('deleteOne', function () {
+  throw appendOnlyError()
+})
+
+dealActivitySchema.pre('deleteMany', function () {
+  throw appendOnlyError()
+})
+
+dealActivitySchema.pre('findOneAndDelete', function () {
+  throw appendOnlyError()
+})
+
 
 dealActivitySchema.pre('updateOne', { document: true, query: false }, function () {
   throw appendOnlyError()
