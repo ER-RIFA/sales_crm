@@ -1532,6 +1532,11 @@ function CompaniesModule({
         }
         if (active && !controller.signal.aborted) {
           setCompanyDetail({ companyId, status: 'loaded', company: payload.company })
+          setCompanies((current) =>
+            current?.map((company) =>
+              company.id === companyId ? payload.company : company,
+            ) ?? current,
+          )
         }
       } catch (error) {
         if (!active || controller.signal.aborted) {
@@ -1541,13 +1546,21 @@ function CompaniesModule({
           onSessionExpired()
           return
         }
+        if (error instanceof ApiError && error.status === 404) {
+          setCompanies((current) =>
+            current?.filter((company) => company.id !== companyId) ?? current,
+          )
+        }
         setCompanyDetail({
           companyId,
           status: 'error',
-          message: getNetworkErrorMessage(
-            error,
-            'Unable to load Company details. Check your connection and try again.',
-          ),
+          message:
+            error instanceof ApiError && error.status === 404
+              ? 'This Company is no longer available. It may have been archived or deleted.'
+              : getNetworkErrorMessage(
+                  error,
+                  'Unable to load Company details. Check your connection and try again.',
+                ),
         })
       }
     })()
@@ -1557,6 +1570,38 @@ function CompaniesModule({
       controller.abort()
     }
   }, [sessionToken, selectedCompanyId, detailRetry, onSessionExpired])
+
+  useEffect(() => {
+    if (!selectedCompanyId) {
+      return
+    }
+
+    const companyId = selectedCompanyId
+    const refreshCompanyOnFocus = () => {
+      if (
+        companyEditOpen ||
+        companyEditPending ||
+        companyArchivePending ||
+        companyArchiveConfirmation
+      ) {
+        return
+      }
+      setCompanyDetail({ companyId, status: 'loading' })
+      setDetailRetry((attempt) => attempt + 1)
+      setListRetry((attempt) => attempt + 1)
+    }
+
+    window.addEventListener('focus', refreshCompanyOnFocus)
+    return () => {
+      window.removeEventListener('focus', refreshCompanyOnFocus)
+    }
+  }, [
+    selectedCompanyId,
+    companyEditOpen,
+    companyEditPending,
+    companyArchivePending,
+    companyArchiveConfirmation,
+  ])
 
   function openCompanyCreation() {
     setCompanyName('')
@@ -1913,7 +1958,11 @@ function CompaniesModule({
     action: CompanyArchiveAction,
     company: CompanyRecord,
   ) {
-    if (companyArchivePending || !isManager) {
+    if (
+      companyArchivePending ||
+      companyArchiveRequestControllerRef.current ||
+      !isManager
+    ) {
       return
     }
     if (!sessionToken) {
@@ -1932,11 +1981,18 @@ function CompaniesModule({
         `/companies/${encodeURIComponent(companyId)}/${action}`,
         {
           method: 'POST',
+          expectedStatus: 200,
           token: sessionToken,
           signal: controller.signal,
         },
       )
-      if (!isCompanyResponse(payload) || payload.company.id !== companyId) {
+      if (
+        !isCompanyResponse(payload) ||
+        payload.company.id !== companyId ||
+        (action === 'archive'
+          ? payload.company.archivedAt === null
+          : payload.company.archivedAt !== null)
+      ) {
         throw new Error('The server returned an unexpected Company response.')
       }
       if (
