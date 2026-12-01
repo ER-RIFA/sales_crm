@@ -1,20 +1,33 @@
-# Plan
+# Project plan and status
 
-Answer each of these, in your own words.
+## Status
 
-- How did you break the work into sessions?
-- What order did you build in, and why that order?
-- What did you estimate versus what it actually took?
-- What did you cut when you ran short?
+- **Stages 1–16:** Complete.
+- **Stage 17 — Final documentation and submission preparation:** Complete.
+- **Final independent review and validation:** Pending.
 
-## Stage 8 — Past-due Deal alerts
+The Stage 1–16 implementation includes the frontend and backend foundations,
+authentication and roles, Company and Deal management, lifecycle and activity
+tracking, independent collaboration, dashboard and past-due alerts, reporting,
+CSV export, and bulk operations. This summary describes delivered areas; the
+complete original functional acceptance rubric is not available here, so no
+independent requirements-compliance claim is made.
 
-The backend phase adds authenticated past-due alert listing and owner-only
-dismissal using the existing MongoDB/Mongoose Deal model and shared Deal
-visibility rules. Dismissal context is embedded on the Deal and is reset only
-when its expected close date or owner changes. Alert dismissal does not alter
-Deal `updatedAt` or DealActivity history.
+## Stage 17 — Final documentation and submission preparation
 
-The frontend phase remains to add initial-load/tab-return refresh, a navigation
-count badge, the alert list, and owner dismissal controls. It should not add
-polling or a separate alert collection.
+- Update the README to describe the implemented application, architecture,
+  permissions, data model, API, lifecycle, features, and local setup.
+- Complete the submission document using only repository-supported
+  information, including the last confirmed test result and known limitations.
+- Update architecture and schema documentation where needed to match the
+  implementation.
+- Record implementation status accurately without inventing deployment
+  details, test results, dates, or assignment requirements.
+
+## Final independent review and validation — Pending
+
+An independent review and final validation have not yet been completed. The
+last confirmed backend test result in the project history was **127 passed,
+0 failed, and 0 skipped after Stage 14**. Stages 15 and 16 did not modify
+backend files; this is not a newly executed test result.
+
