@@ -10,13 +10,24 @@
   REST endpoints.
 - **Database:** MongoDB Atlas, accessed through Mongoose. The backend reads its
   connection string from `MONGODB_URI` and does not listen for requests until
-  MongoDB and the User email index are ready.
+  MongoDB is connected and the User, Deal, DealActivity, CompanyCollaborator,
+  and DealCollaborator model indexes are initialized.
 
 The frontend's Vite development server proxies `/api` requests to the backend.
 The backend validates request bodies with Zod, hashes passwords with bcryptjs,
 and signs JWTs with the configured secret. Authentication middleware verifies
 the signature and expiry, confirms the user still exists with the same role,
 and places the user ID and role on the Express request.
+
+## Code organization
+
+- `frontend/src/main.tsx` mounts the React application; `App.tsx` contains the
+  application shell, navigation, and CRM views, while `index.css` contains
+  application styles.
+- `backend/src/app.ts` configures Express and mounts routes. Backend source is
+  organized into `routes/`, `controllers/`, `services/`, `models/`,
+  `middleware/`, `validators/`, and shared `types/`.
+- The root npm project uses `frontend` and `backend` workspaces.
 
 ## Representative request flow: login
 
@@ -48,8 +59,9 @@ The protected Company endpoints support create, list, detail, update, archive,
 and restore operations. Sales Reps automatically own companies they create;
 Managers must assign an existing Sales Rep when creating one. Managers can
 transfer ownership, while Sales Reps cannot. Managers can access all companies,
-including archived companies. Sales Reps can access only their own active
-companies; inaccessible company IDs return 404.
+including archived companies. Sales Reps can access their own active Companies
+and active Companies on which they are collaborators; inaccessible company IDs
+return 404.
 
 Company membership is available through
 `GET /api/companies/:companyId/collaborators`,
@@ -223,11 +235,11 @@ accepting requests.
 ## Running and configuration
 
 The frontend and backend run as separate npm workspaces for local development.
-The backend needs `MONGODB_URI`, `JWT_SECRET`, and `JWT_EXPIRY` from its
-environment. An Atlas URI, hosting setup, and production deployment are not
-stored in this repository.
+The backend requires `MONGODB_URI` and `JWT_SECRET`. `JWT_EXPIRY` is optional
+and defaults to 3600 seconds. An Atlas URI, hosting setup, and production
+deployment are not stored in this repository.
 
-## Deal lifecycle and Stage 6 boundary
+## Deal lifecycle and implemented operations
 
 Company, Deal, collaborator management, and dashboard analytics are available
 through the backend API. Deal stage transitions record activity in the same

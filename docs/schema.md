@@ -2,6 +2,10 @@
 
 ## Implemented model
 
+Mongoose `ref` values identify ObjectId relationship targets; they are not
+database foreign-key constraints. Services validate referenced records and
+roles where required.
+
 ### User collection
 
 | Field | Mongoose type | Constraints and purpose |
@@ -9,7 +13,7 @@
 | `name` | String | Required, trimmed, 1–100 characters |
 | `email` | String | Required, trimmed, lowercased, format-validated, unique index |
 | `passwordHash` | String | Required; bcryptjs hash only; excluded from queries by default |
-| `role` | String enum | Required; `MANAGER` or `SALES_REP`; public registration always sets `SALES_REP` |
+| `role` | String enum | Required; `MANAGER` or `SALES_REP`; defaults to `SALES_REP`; public registration always sets `SALES_REP` |
 | `createdAt` | Date | Added by Mongoose timestamps |
 | `updatedAt` | Date | Added by Mongoose timestamps |
 | `_id` | ObjectId | Added by MongoDB/Mongoose |
@@ -29,17 +33,18 @@ no longer matches the token cannot keep using it.
 |-------|---------------|-------------------------|
 | `name` | String | Required and trimmed |
 | `industry` | String | Required and trimmed |
-| `website` | String | Required, URL-validated, and trimmed |
-| `ownerSalesRep` | ObjectId reference | Required; references a `User` whose role is `SALES_REP` |
-| `archivedAt` | Date or null | Null while active; set when a Manager archives the company |
+| `website` | String | Required and trimmed; URL format is validated at the API boundary |
+| `ownerSalesRep` | ObjectId reference | Required `User` reference; service validation requires the referenced user to have role `SALES_REP` |
+| `archivedAt` | Date or null | Defaults to null while active; set when a Manager archives the company |
 | `createdAt` | Date | Added by Mongoose timestamps |
 | `updatedAt` | Date | Added by Mongoose timestamps |
 | `_id` | ObjectId | Added by MongoDB/Mongoose |
 
 The `{ ownerSalesRep: 1, archivedAt: 1 }` index supports the Sales Rep
 ownership and active-company query. Managers can access all companies,
-including archived ones. Sales Reps can access only their own active companies;
-inaccessible and missing company IDs both return 404.
+including archived ones. Sales Reps can access their own active Companies and
+active Companies on which they are collaborators; inaccessible and missing
+company IDs both return 404.
 
 Sales Rep-created companies are assigned to that Sales Rep. Managers must
 provide a valid Sales Rep owner on creation and are the only users who can
@@ -53,24 +58,24 @@ delete company data or cascade to other collections.
 | `title` | String | Required and trimmed |
 | `value` | Decimal128 | Required; API accepts and returns decimal strings |
 | `expectedCloseDate` | Date | Required; API accepts an ISO date-time |
-| `ownerSalesRep` | ObjectId reference | Required; references a `User` whose role is `SALES_REP` |
-| `company` | ObjectId reference | Required; references exactly one Company |
+| `ownerSalesRep` | ObjectId reference | Required `User` reference; service validation requires the referenced user to have role `SALES_REP` |
+| `company` | ObjectId reference | Required reference to exactly one Company |
 | `stage` | String enum | Required; one of `NEW`, `QUALIFIED`, `PROPOSAL`, `NEGOTIATION`, `WON`, or `LOST`; defaults to `NEW` |
-| `stageBeforeClosure` | String enum or null | Stores the Deal stage immediately before it is closed as `WON` or `LOST`; cleared after reopening |
+| `stageBeforeClosure` | String enum or null | Defaults to null; stores the Deal stage immediately before it is closed as `WON` or `LOST`; cleared after reopening |
 | `pastDueDismissedBy` | ObjectId reference or null | Internal dismissal context; records the owner identity for which a past-due alert was dismissed |
 | `pastDueDismissedForExpectedCloseDate` | Date or null | Internal dismissal context; records the expected close date for which the alert was dismissed |
-| `pastDueContextVersion` | Number | Internal monotonic context revision; defaults to `0`, including for legacy documents |
+| `pastDueContextVersion` | Number | Required non-negative safe integer; defaults to `0`, including for legacy documents |
 | `createdAt` | Date | Added by Mongoose timestamps |
 | `updatedAt` | Date | Added by Mongoose timestamps |
 | `_id` | ObjectId | Added by MongoDB/Mongoose |
 
-The `{ ownerSalesRep: 1 }` and `{ company: 1 }` indexes support owner-scoped
-Deal lists and Company relationship lookups. Managers can access every Deal.
-Sales Reps can read Deals they own or collaborate on; EDIT collaborators can
-also update ordinary business fields. Company collaboration alone grants no
-Deal visibility. Reps become owners when they create Deals; Managers must
-assign a valid Sales Rep and are the only users who can transfer ownership.
-Only the owner or a Manager can delete.
+The `{ ownerSalesRep: 1 }`, `{ company: 1 }`, and `{ stage: 1 }` indexes
+support owner-scoped Deal lists, Company relationship lookups, and stage
+queries. Managers can access every Deal. Sales Reps can read Deals they own or
+collaborate on; EDIT collaborators can also update ordinary business fields.
+Company collaboration alone grants no Deal visibility. Reps become owners
+when they create Deals; Managers must assign a valid Sales Rep and are the
+only users who can transfer ownership. Only the owner or a Manager can delete.
 Manager ownership reassignment updates the owner, removes the incoming owner's
 collaborator membership, and records an `OWNER_REASSIGNED` activity in one
 transaction. The former owner is not automatically added as a collaborator.
@@ -246,12 +251,12 @@ and the unique compound indexes. Database startup waits for both indexes.
 | `deal` | ObjectId reference | Required; references a Deal |
 | `actor` | ObjectId reference | Required; references a User |
 | `type` | String enum | Required; `DEAL_CREATED`, `STAGE_CHANGED`, `STAGE_MOVED_BACK`, `DEAL_REOPENED`, `OWNER_REASSIGNED`, or `NOTE_ADDED` |
-| `fromStage` | String enum or null | Optional Deal stage |
-| `toStage` | String enum or null | Optional Deal stage |
-| `reason` | String or null | Optional reason |
-| `note` | String or null | Optional note |
-| `previousOwner` | ObjectId reference or null | Optional User reference |
-| `newOwner` | ObjectId reference or null | Optional User reference |
+| `fromStage` | String enum or null | Optional Deal stage; defaults to null |
+| `toStage` | String enum or null | Optional Deal stage; defaults to null |
+| `reason` | String or null | Optional reason; defaults to null |
+| `note` | String or null | Optional note; defaults to null |
+| `previousOwner` | ObjectId reference or null | Optional User reference; defaults to null |
+| `newOwner` | ObjectId reference or null | Optional User reference; defaults to null |
 | `createdAt` | Date | Added by Mongoose timestamps; no `updatedAt` |
 | `_id` | ObjectId | Added by MongoDB/Mongoose |
 
@@ -259,10 +264,10 @@ Indexes `{ deal: 1, createdAt: 1 }` and `{ deal: 1, type: 1, createdAt: 1 }`
 support chronological activity retrieval and filtering by activity type.
 Database startup waits for both indexes.
 
-DealActivity is append-only through the Mongoose model: save on an existing
-document, query update/replacement/delete operations, document update/delete
-operations, and `bulkWrite()` are rejected by middleware. Bulk writes are
-rejected entirely, while model creation and insertion remain available.
+DealActivity is append-only through the Mongoose model: saving an existing
+document, query update/replacement/delete operations, document `updateOne()`
+and `deleteOne()`, and model `bulkWrite()` are rejected by middleware. Model
+creation and insertion remain available.
 This is a Mongoose-level protection boundary, not database-level immutability:
 direct MongoDB driver or raw collection operations, other clients, and
 administrative database access can bypass these hooks. Future activity services
@@ -289,7 +294,7 @@ append-only activity history.
 The email unique index supports account lookups and prevents duplicate
 registrations. Authentication currently performs a database lookup for each
 protected request to check that the user exists and their role has not changed.
-Company and Deal list queries are scoped by owner for Sales Reps; Company
-queries also account for archive state.
+Company and Deal list queries apply owner and collaborator visibility for Sales
+Reps; Company queries also account for archive state.
 At substantially higher traffic, lookup and connection capacity would need
 measurement and deliberate scaling; no cache or sharding is implemented.
