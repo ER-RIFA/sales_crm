@@ -3693,6 +3693,9 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
     restoreDealListIdRef.current = null
     dealCollaboratorControllerRef.current?.abort()
     dealCollaboratorControllerRef.current = null
+    dealLifecycleControllerRef.current?.abort()
+    dealLifecycleControllerRef.current = null
+    setLifecyclePendingAction(null)
     setDealLifecycleAccess(null)
     setSelectedDealOwnerId(deal.ownerSalesRepId)
     setSelectedDealCompanyName(deal.companyName)
@@ -4347,7 +4350,13 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
       companyOptions?.find((company) => company.id === deal.companyId)?.name ??
       'Company name unavailable'
     const canDelete = isManager || deal.ownerSalesRepId === user.id
-    const canManageLifecycle = isManager || deal.ownerSalesRepId === user.id
+    const canManageLifecycle = hasLifecyclePermission(deal)
+    const lifecycleAccess =
+      dealLifecycleAccess?.dealId === deal.id &&
+      dealLifecycleAccess.ownerSalesRepId.toLowerCase() ===
+        deal.ownerSalesRepId.toLowerCase()
+        ? dealLifecycleAccess
+        : null
     const closed = deal.stage === 'WON' || deal.stage === 'LOST'
     const validTransitions = DEAL_STAGE_TRANSITIONS[deal.stage]
     const selectedTransition = validTransitions.find(
@@ -4636,9 +4645,35 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
             )}
 
             {!closed && !canManageLifecycle && (
-              <p className="mt-4 text-sm text-slate-500">
-                Stage changes are available to the Deal owner and Managers.
-              </p>
+              <>
+                {(!lifecycleAccess || lifecycleAccess.status === 'checking') && (
+                  <p
+                    aria-live="polite"
+                    className="mt-4 text-sm text-slate-500"
+                    role="status"
+                  >
+                    Checking your Deal lifecycle permissions…
+                  </p>
+                )}
+                {lifecycleAccess?.status === 'denied' && (
+                  <p className="mt-4 text-sm text-slate-500">
+                    Only Deal owners, Managers, and collaborators with EDIT permission
+                    can change this Deal’s stage.
+                  </p>
+                )}
+                {lifecycleAccess?.status === 'error' && (
+                  <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+                    <p role="alert">{lifecycleAccess.message}</p>
+                    <button
+                      className="mt-3 rounded-lg border border-rose-300 bg-white px-3 py-1.5 font-semibold text-rose-800 transition hover:bg-rose-100 focus:outline-none focus:ring-4 focus:ring-rose-200"
+                      onClick={() => retryDealLifecycleAccess(deal)}
+                      type="button"
+                    >
+                      Retry permission check
+                    </button>
+                  </div>
+                )}
+              </>
             )}
             {closed && !isManager && (
               <p className="mt-4 text-sm text-slate-500">
