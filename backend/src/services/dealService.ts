@@ -6,6 +6,10 @@ import { DealCollaborator } from '../models/DealCollaborator.ts'
 import { User, type UserRole } from '../models/User.ts'
 import { HttpError } from '../errors/HttpError.ts'
 import { addDealVisibilityStages } from './dealVisibility.ts'
+import {
+  listSalesRepOptions,
+  type SalesRepOption,
+} from './userService.ts'
 import type { SafeCollaborator } from '../types/collaboration.ts'
 import type { DealActivityType } from '../types/dealActivity.ts'
 import {
@@ -1084,6 +1088,18 @@ export async function listDealCollaborators(
     .select('salesRep permission')
     .sort({ createdAt: 1 })
   return collaborators.map(toSafeCollaborator)
+}
+
+export async function listDealCollaboratorOptions(
+  dealId: string,
+  auth: DealAuth,
+): Promise<SalesRepOption[]> {
+  const deal = await findManageableDeal(dealId, auth)
+  const ownerSalesRepId = deal.ownerSalesRep.toString()
+  const users = await listSalesRepOptions()
+  return users.filter(
+    (user) => user.id.toLowerCase() !== ownerSalesRepId.toLowerCase(),
+  )
 }
 
 export async function addDealCollaborator(

@@ -9,6 +9,7 @@ import {
   exportDealsCsvRecord,
   getDealRecord,
   listDealCollaboratorRecords,
+  listDealCollaboratorOptionsRecord,
   listDealActivityRecords,
   listDealRecords,
   removeDealCollaboratorRecord,
@@ -39,6 +40,11 @@ dealRoutes.delete(
   '/:dealId/collaborators/:salesRepId',
   authenticate,
   removeDealCollaboratorRecord,
+)
+dealRoutes.get(
+  '/:dealId/collaborator-options',
+  authenticate,
+  listDealCollaboratorOptionsRecord,
 )
 dealRoutes.get('/:dealId', authenticate, getDealRecord)
 dealRoutes.post(

@@ -95,6 +95,40 @@ interface DealCollaboratorsResponse {
   collaborators: SafeDealCollaborator[]
 }
 
+interface DealCollaboratorResponse {
+  collaborator: SafeDealCollaborator
+}
+
+type DealCollaboratorsState =
+  | { dealId: string; ownerSalesRepId: string; status: 'loading' }
+  | {
+      dealId: string
+      ownerSalesRepId: string
+      status: 'loaded'
+      collaborators: SafeDealCollaborator[]
+    }
+  | {
+      dealId: string
+      ownerSalesRepId: string
+      status: 'error'
+      message: string
+    }
+
+type DealCollaboratorOptionsState =
+  | { dealId: string; ownerSalesRepId: string; status: 'loading' }
+  | {
+      dealId: string
+      ownerSalesRepId: string
+      status: 'loaded'
+      users: SalesRepOption[]
+    }
+  | {
+      dealId: string
+      ownerSalesRepId: string
+      status: 'error'
+      message: string
+    }
+
 interface SalesRepOption {
   id: string
   name: string
@@ -153,6 +187,7 @@ interface ApiErrorDetail {
 
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
+  expectedStatus?: number
   token?: string
   body?: unknown
   signal?: AbortSignal
@@ -287,6 +322,18 @@ function isSalesRepOptionsResponse(value: unknown): value is SalesRepOptionsResp
     hasExactKeys(value, ['users']) &&
     Array.isArray(value.users) &&
     value.users.every(isSalesRepOption)
+  )
+}
+
+function isDealCollaboratorOptionsResponse(
+  value: unknown,
+  ownerSalesRepId: string,
+): value is SalesRepOptionsResponse {
+  if (!isSalesRepOptionsResponse(value)) return false
+  const salesRepIds = value.users.map((salesRep) => salesRep.id.toLowerCase())
+  return (
+    new Set(salesRepIds).size === salesRepIds.length &&
+    !salesRepIds.includes(ownerSalesRepId.toLowerCase())
   )
 }
 
@@ -436,6 +483,16 @@ function isDealCollaboratorsResponse(
     item.salesRepId.toLowerCase(),
   )
   return new Set(collaboratorIds).size === collaboratorIds.length
+}
+
+function isDealCollaboratorResponse(
+  value: unknown,
+): value is DealCollaboratorResponse {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ['collaborator']) &&
+    isSafeDealCollaborator(value.collaborator)
+  )
 }
 
 function isApiErrorDetail(value: unknown): value is ApiErrorDetail {
@@ -612,7 +669,11 @@ async function requestJson(path: string, options: RequestOptions = {}): Promise<
     payload = null
   }
 
-  if (!response.ok) {
+  if (
+    !response.ok ||
+    (options.expectedStatus !== undefined &&
+      response.status !== options.expectedStatus)
+  ) {
     const message =
       isRecord(payload) && typeof payload.error === 'string'
         ? payload.error
@@ -3005,6 +3066,20 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
     useState<DealLifecycleAccessState | null>(null)
   const [detailRetry, setDetailRetry] = useState(0)
   const [dealCollaboratorRetry, setDealCollaboratorRetry] = useState(0)
+  const [dealCollaborators, setDealCollaborators] =
+    useState<DealCollaboratorsState | null>(null)
+  const [dealCollaboratorOptions, setDealCollaboratorOptions] =
+    useState<DealCollaboratorOptionsState | null>(null)
+  const [dealCollaboratorOptionsRetry, setDealCollaboratorOptionsRetry] =
+    useState(0)
+  const [newCollaboratorSalesRepId, setNewCollaboratorSalesRepId] = useState('')
+  const [newCollaboratorPermission, setNewCollaboratorPermission] =
+    useState<'VIEW' | 'EDIT'>('VIEW')
+  const [collaboratorPendingAction, setCollaboratorPendingAction] = useState<
+    { type: 'add' } | { type: 'remove'; salesRepId: string } | null
+  >(null)
+  const [collaboratorError, setCollaboratorError] = useState('')
+  const [collaboratorSuccess, setCollaboratorSuccess] = useState('')
   const [companyOptions, setCompanyOptions] = useState<CompanyRecord[] | null>(null)
   const [companyOptionsLoading, setCompanyOptionsLoading] = useState(true)
   const [companyOptionsError, setCompanyOptionsError] = useState('')
@@ -3037,6 +3112,7 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
   const [lifecycleSuccess, setLifecycleSuccess] = useState('')
   const dealsHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const dealDetailsHeadingRef = useRef<HTMLHeadingElement | null>(null)
+  const dealLifecycleHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const dealTitleInputRef = useRef<HTMLInputElement | null>(null)
   const createDealButtonRef = useRef<HTMLButtonElement | null>(null)
   const editDealButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -3055,8 +3131,15 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
   const dealDeleteControllerRef = useRef<AbortController | null>(null)
   const dealLifecycleControllerRef = useRef<AbortController | null>(null)
   const dealCollaboratorControllerRef = useRef<AbortController | null>(null)
+  const dealCollaboratorOptionsControllerRef =
+    useRef<AbortController | null>(null)
+  const dealCollaboratorActionControllerRef =
+    useRef<AbortController | null>(null)
+  const dealCollaboratorsHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const selectedDealIdRef = useRef(selectedDealId)
   selectedDealIdRef.current = selectedDealId
+  const selectedDealOwnerIdRef = useRef(selectedDealOwnerId)
+  selectedDealOwnerIdRef.current = selectedDealOwnerId
 
   const availableDealCompanies =
     companyOptions?.filter(
@@ -3083,8 +3166,18 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
       dealDeleteControllerRef.current?.abort()
       dealLifecycleControllerRef.current?.abort()
       dealCollaboratorControllerRef.current?.abort()
+      dealCollaboratorOptionsControllerRef.current?.abort()
+      dealCollaboratorActionControllerRef.current?.abort()
     }
-  }, [selectedDealId])
+  }, [selectedDealId, sessionToken])
+
+  useEffect(() => {
+    return () => {
+      dealCollaboratorControllerRef.current?.abort()
+      dealCollaboratorOptionsControllerRef.current?.abort()
+      dealCollaboratorActionControllerRef.current?.abort()
+    }
+  }, [selectedDealId, selectedDealOwnerId, sessionToken])
 
   useEffect(() => {
     if (selectedDealId) {
@@ -3348,12 +3441,21 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
   useEffect(() => {
     if (!selectedDealId) {
       setDealLifecycleAccess(null)
+      setDealCollaborators(null)
       return
     }
 
     const dealId = selectedDealId
     const ownerSalesRepId = selectedDealOwnerId
+    const isOwner =
+      ownerSalesRepId?.toLowerCase() === user.id.toLowerCase()
     if (!ownerSalesRepId) {
+      setDealCollaborators({
+        dealId,
+        ownerSalesRepId: '',
+        status: 'error',
+        message: 'Unable to verify the Deal owner and load collaborators.',
+      })
       setDealLifecycleAccess({
         dealId,
         ownerSalesRepId: '',
@@ -3362,30 +3464,38 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
       })
       return
     }
-    const isOwner =
-      ownerSalesRepId.toLowerCase() === user.id.toLowerCase()
-    if (isManager || isOwner) {
-      setDealLifecycleAccess({
-        dealId,
-        ownerSalesRepId,
-        status: 'allowed',
-      })
-      return
-    }
+    const canManageCollaborators = isManager || isOwner
+    setDealCollaborators({ dealId, ownerSalesRepId, status: 'loading' })
+    setDealLifecycleAccess(
+      canManageCollaborators
+        ? { dealId, ownerSalesRepId, status: 'allowed' }
+        : { dealId, ownerSalesRepId, status: 'checking' },
+    )
     if (!sessionToken) {
-      setDealLifecycleAccess({
+      const message = 'Your session is unavailable. Sign in again to continue.'
+      setDealCollaborators({
         dealId,
         ownerSalesRepId,
         status: 'error',
-        message: 'Your session is unavailable. Sign in again to continue.',
+        message,
       })
+      if (!canManageCollaborators) {
+        setDealLifecycleAccess({
+          dealId,
+          ownerSalesRepId,
+          status: 'error',
+          message,
+        })
+      }
       return
     }
 
     let active = true
     const controller = new AbortController()
     dealCollaboratorControllerRef.current = controller
-    setDealLifecycleAccess({ dealId, ownerSalesRepId, status: 'checking' })
+    if (!canManageCollaborators) {
+      setDealLifecycleAccess({ dealId, ownerSalesRepId, status: 'checking' })
+    }
     void (async () => {
       try {
         const payload = await requestJson(
@@ -3397,45 +3507,68 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
             'The server returned an unexpected Deal collaborators response.',
           )
         }
-        if (active && !controller.signal.aborted) {
-          const canEdit = payload.collaborators.some(
-            (collaborator) =>
-              collaborator.salesRepId.toLowerCase() === user.id.toLowerCase() &&
-              collaborator.permission === 'EDIT',
-          )
-          setDealLifecycleAccess({
-            dealId,
-            ownerSalesRepId,
-            status: canEdit ? 'allowed' : 'denied',
-          })
+        if (
+          !active ||
+          controller.signal.aborted ||
+          selectedDealIdRef.current !== dealId ||
+          selectedDealOwnerIdRef.current?.toLowerCase() !==
+            ownerSalesRepId.toLowerCase()
+        ) {
+          return
         }
+        setDealCollaborators({
+          dealId,
+          ownerSalesRepId,
+          status: 'loaded',
+          collaborators: payload.collaborators,
+        })
+        const hasEditPermission = payload.collaborators.some(
+          (collaborator) =>
+            collaborator.salesRepId.toLowerCase() === user.id.toLowerCase() &&
+            collaborator.permission === 'EDIT',
+        )
+        setDealLifecycleAccess({
+          dealId,
+          ownerSalesRepId,
+          status:
+            canManageCollaborators || hasEditPermission ? 'allowed' : 'denied',
+        })
       } catch (error) {
-        if (!active || controller.signal.aborted) return
-        if (error instanceof ApiError && error.status === 401) {
-          setDealLifecycleAccess({
-            dealId,
-            ownerSalesRepId,
-            status: 'error',
-            message: 'Your session has expired. Sign in again to continue.',
-          })
-          onSessionExpired()
+        if (
+          !active ||
+          controller.signal.aborted ||
+          selectedDealIdRef.current !== dealId ||
+          selectedDealOwnerIdRef.current?.toLowerCase() !==
+            ownerSalesRepId.toLowerCase()
+        ) {
           return
         }
         let message = getDealRequestErrorMessage(
           error,
-          'Unable to verify Deal permissions. Check your connection and try again.',
+          'Unable to load Deal collaborators. Check your connection and try again.',
         )
-        if (error instanceof ApiError && error.status === 403) {
+        if (error instanceof ApiError && error.status === 401) {
+          message = 'Your session has expired. Sign in again to continue.'
+          onSessionExpired()
+        } else if (error instanceof ApiError && error.status === 403) {
           message = 'You do not have permission to view this Deal’s collaborators.'
         } else if (error instanceof ApiError && error.status === 404) {
-          message = 'This Deal is no longer available for permission checks.'
+          message = 'This Deal is no longer available.'
         }
-        setDealLifecycleAccess({
+        setDealCollaborators({
           dealId,
           ownerSalesRepId,
           status: 'error',
           message,
         })
+        if (!canManageCollaborators) {
+          setDealLifecycleAccess({
+            dealId,
+            ownerSalesRepId,
+            status: 'error',
+            message,
+          })
+        }
       } finally {
         if (dealCollaboratorControllerRef.current === controller) {
           dealCollaboratorControllerRef.current = null
@@ -3456,6 +3589,116 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
     user.id,
     sessionToken,
     dealCollaboratorRetry,
+    onSessionExpired,
+  ])
+
+  useEffect(() => {
+    if (!selectedDealId || !selectedDealOwnerId) {
+      setDealCollaboratorOptions(null)
+      return
+    }
+
+    const dealId = selectedDealId
+    const ownerSalesRepId = selectedDealOwnerId
+    const isOwner =
+      ownerSalesRepId.toLowerCase() === user.id.toLowerCase()
+    if (!isManager && !isOwner) {
+      setDealCollaboratorOptions(null)
+      return
+    }
+
+    setDealCollaboratorOptions({
+      dealId,
+      ownerSalesRepId,
+      status: 'loading',
+    })
+    if (!sessionToken) {
+      setDealCollaboratorOptions({
+        dealId,
+        ownerSalesRepId,
+        status: 'error',
+        message: 'Your session is unavailable. Sign in again to continue.',
+      })
+      return
+    }
+
+    let active = true
+    const controller = new AbortController()
+    dealCollaboratorOptionsControllerRef.current = controller
+    void (async () => {
+      try {
+        const payload = await requestJson(
+          `/deals/${encodeURIComponent(dealId)}/collaborator-options`,
+          { token: sessionToken, signal: controller.signal },
+        )
+        if (!isDealCollaboratorOptionsResponse(payload, ownerSalesRepId)) {
+          throw new Error(
+            'The server returned unexpected Deal collaborator options.',
+          )
+        }
+        if (
+          !active ||
+          controller.signal.aborted ||
+          selectedDealIdRef.current !== dealId ||
+          selectedDealOwnerIdRef.current?.toLowerCase() !==
+            ownerSalesRepId.toLowerCase()
+        ) {
+          return
+        }
+        setDealCollaboratorOptions({
+          dealId,
+          ownerSalesRepId,
+          status: 'loaded',
+          users: payload.users,
+        })
+      } catch (error) {
+        if (
+          !active ||
+          controller.signal.aborted ||
+          selectedDealIdRef.current !== dealId ||
+          selectedDealOwnerIdRef.current?.toLowerCase() !==
+            ownerSalesRepId.toLowerCase()
+        ) {
+          return
+        }
+        let message = getDealRequestErrorMessage(
+          error,
+          'Unable to load Sales Rep options. Check your connection and try again.',
+        )
+        if (error instanceof ApiError && error.status === 401) {
+          message = 'Your session has expired. Sign in again to continue.'
+          onSessionExpired()
+        } else if (error instanceof ApiError && error.status === 403) {
+          message = 'Only the Deal owner or a Manager can manage collaborators.'
+        } else if (error instanceof ApiError && error.status === 404) {
+          message = 'This Deal is no longer available.'
+        }
+        setDealCollaboratorOptions({
+          dealId,
+          ownerSalesRepId,
+          status: 'error',
+          message,
+        })
+      } finally {
+        if (dealCollaboratorOptionsControllerRef.current === controller) {
+          dealCollaboratorOptionsControllerRef.current = null
+        }
+      }
+    })()
+    return () => {
+      active = false
+      controller.abort()
+      if (dealCollaboratorOptionsControllerRef.current === controller) {
+        dealCollaboratorOptionsControllerRef.current = null
+      }
+    }
+  }, [
+    selectedDealId,
+    selectedDealOwnerId,
+    isManager,
+    user.id,
+    sessionToken,
+    dealCollaboratorOptionsRetry,
     onSessionExpired,
   ])
 
@@ -3693,10 +3936,21 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
     restoreDealListIdRef.current = null
     dealCollaboratorControllerRef.current?.abort()
     dealCollaboratorControllerRef.current = null
+    dealCollaboratorOptionsControllerRef.current?.abort()
+    dealCollaboratorOptionsControllerRef.current = null
+    dealCollaboratorActionControllerRef.current?.abort()
+    dealCollaboratorActionControllerRef.current = null
     dealLifecycleControllerRef.current?.abort()
     dealLifecycleControllerRef.current = null
     setLifecyclePendingAction(null)
     setDealLifecycleAccess(null)
+    setDealCollaborators(null)
+    setDealCollaboratorOptions(null)
+    setNewCollaboratorSalesRepId('')
+    setNewCollaboratorPermission('VIEW')
+    setCollaboratorPendingAction(null)
+    setCollaboratorError('')
+    setCollaboratorSuccess('')
     setSelectedDealOwnerId(deal.ownerSalesRepId)
     setSelectedDealCompanyName(deal.companyName)
     setDealDetail({ dealId: deal.id, status: 'loading' })
@@ -3708,7 +3962,14 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
   }
 
   function returnToDealsList() {
-    if (dealFormPending || deletePending || lifecyclePendingAction) return
+    if (
+      dealFormPending ||
+      deletePending ||
+      lifecyclePendingAction ||
+      collaboratorPendingAction
+    ) {
+      return
+    }
     dealDetailControllerRef.current?.abort()
     dealDetailControllerRef.current = null
     dealFormControllerRef.current?.abort()
@@ -3717,18 +3978,29 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
     dealLifecycleControllerRef.current = null
     dealCollaboratorControllerRef.current?.abort()
     dealCollaboratorControllerRef.current = null
+    dealCollaboratorOptionsControllerRef.current?.abort()
+    dealCollaboratorOptionsControllerRef.current = null
+    dealCollaboratorActionControllerRef.current?.abort()
+    dealCollaboratorActionControllerRef.current = null
     restoreDealListIdRef.current = selectedDealId
     setSelectedDealId(null)
     setSelectedDealOwnerId(null)
     setSelectedDealCompanyName(null)
     setDealDetail(null)
     setDealLifecycleAccess(null)
+    setDealCollaborators(null)
+    setDealCollaboratorOptions(null)
     setDealFormMode(null)
     setDeleteConfirmationOpen(false)
     setSelectedTransitionStage('')
     setStageTransitionReason('')
     setLifecycleError('')
     setLifecycleSuccess('')
+    setNewCollaboratorSalesRepId('')
+    setNewCollaboratorPermission('VIEW')
+    setCollaboratorPendingAction(null)
+    setCollaboratorError('')
+    setCollaboratorSuccess('')
   }
 
   function retryDeals() {
@@ -3742,13 +4014,38 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
     setDetailRetry((attempt) => attempt + 1)
   }
 
-  function retryDealLifecycleAccess(deal: SafeDeal) {
-    setDealLifecycleAccess({
+  function retryDealLifecycleAccess(
+    deal: SafeDeal,
+    focusTarget: 'lifecycle' | 'collaborators' = 'lifecycle',
+  ) {
+    const canManage =
+      isManager ||
+      deal.ownerSalesRepId.toLowerCase() === user.id.toLowerCase()
+    setDealCollaborators({
       dealId: deal.id,
       ownerSalesRepId: deal.ownerSalesRepId,
-      status: 'checking',
+      status: 'loading',
     })
+    setDealLifecycleAccess(
+      canManage
+        ? {
+            dealId: deal.id,
+            ownerSalesRepId: deal.ownerSalesRepId,
+            status: 'allowed',
+          }
+        : {
+            dealId: deal.id,
+            ownerSalesRepId: deal.ownerSalesRepId,
+            status: 'checking',
+          },
+    )
+    setCollaboratorError('')
     setDealCollaboratorRetry((attempt) => attempt + 1)
+    if (focusTarget === 'collaborators') {
+      dealCollaboratorsHeadingRef.current?.focus()
+    } else {
+      dealLifecycleHeadingRef.current?.focus()
+    }
   }
 
   function retryCompanyOptions() {
@@ -4043,6 +4340,314 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
       ) {
         dealLifecycleControllerRef.current = null
         setLifecyclePendingAction(null)
+      }
+    }
+  }
+
+  function canManageDealCollaborators(deal: SafeDeal): boolean {
+    return (
+      isManager ||
+      deal.ownerSalesRepId.toLowerCase() === user.id.toLowerCase()
+    )
+  }
+
+  async function addDealCollaborator(deal: SafeDeal) {
+    if (
+      collaboratorPendingAction ||
+      dealCollaboratorActionControllerRef.current ||
+      dealFormMode === 'edit' ||
+      dealFormPending ||
+      deletePending
+    ) {
+      return
+    }
+    if (!canManageDealCollaborators(deal)) {
+      setCollaboratorError(
+        'Only the Deal owner or a Manager can manage collaborators.',
+      )
+      return
+    }
+    if (!newCollaboratorSalesRepId) {
+      setCollaboratorError('Select a Sales Rep to add.')
+      return
+    }
+    if (
+      newCollaboratorSalesRepId.toLowerCase() ===
+      deal.ownerSalesRepId.toLowerCase()
+    ) {
+      setCollaboratorError('The Deal owner cannot be added as a collaborator.')
+      return
+    }
+    const currentCollaborators =
+      dealCollaborators?.dealId === deal.id &&
+      dealCollaborators.ownerSalesRepId.toLowerCase() ===
+        deal.ownerSalesRepId.toLowerCase() &&
+      dealCollaborators.status === 'loaded'
+        ? dealCollaborators.collaborators
+        : null
+    if (
+      !currentCollaborators ||
+      currentCollaborators.some(
+        (collaborator) =>
+          collaborator.salesRepId.toLowerCase() ===
+          newCollaboratorSalesRepId.toLowerCase(),
+      )
+    ) {
+      setCollaboratorError(
+        currentCollaborators
+          ? 'This Sales Rep is already a Deal collaborator.'
+          : 'Wait for the collaborator list to load, then try again.',
+      )
+      return
+    }
+    const availableOptions =
+      dealCollaboratorOptions?.dealId === deal.id &&
+      dealCollaboratorOptions.ownerSalesRepId.toLowerCase() ===
+        deal.ownerSalesRepId.toLowerCase() &&
+      dealCollaboratorOptions.status === 'loaded'
+        ? dealCollaboratorOptions.users
+        : null
+    const selectedSalesRep = availableOptions?.find(
+      (salesRep) =>
+        salesRep.id.toLowerCase() === newCollaboratorSalesRepId.toLowerCase(),
+    )
+    if (!selectedSalesRep) {
+      setCollaboratorError('Select an eligible Sales Rep from the list.')
+      return
+    }
+    if (!sessionToken) {
+      onSessionExpired()
+      return
+    }
+
+    const controller = new AbortController()
+    dealCollaboratorActionControllerRef.current = controller
+    setCollaboratorPendingAction({ type: 'add' })
+    setCollaboratorError('')
+    setCollaboratorSuccess('')
+    try {
+      const payload = await requestJson(
+        `/deals/${encodeURIComponent(deal.id)}/collaborators`,
+        {
+          method: 'POST',
+          expectedStatus: 201,
+          token: sessionToken,
+          body: {
+            salesRepId: selectedSalesRep.id,
+            permission: newCollaboratorPermission,
+          },
+          signal: controller.signal,
+        },
+      )
+      if (
+        controller.signal.aborted ||
+        selectedDealIdRef.current !== deal.id ||
+        selectedDealOwnerIdRef.current?.toLowerCase() !==
+          deal.ownerSalesRepId.toLowerCase()
+      ) {
+        return
+      }
+      if (!isDealCollaboratorResponse(payload)) {
+        setCollaboratorError(
+          'The server returned an unexpected collaborator response. The list will refresh.',
+        )
+        setDealCollaborators({
+          dealId: deal.id,
+          ownerSalesRepId: deal.ownerSalesRepId,
+          status: 'loading',
+        })
+        setDealCollaboratorRetry((attempt) => attempt + 1)
+        return
+      }
+      if (
+        payload.collaborator.salesRepId.toLowerCase() !==
+          selectedSalesRep.id.toLowerCase() ||
+        payload.collaborator.permission !== newCollaboratorPermission
+      ) {
+        setCollaboratorError(
+          'The server returned an unexpected collaborator. The list will refresh.',
+        )
+        setDealCollaborators({
+          dealId: deal.id,
+          ownerSalesRepId: deal.ownerSalesRepId,
+          status: 'loading',
+        })
+        setDealCollaboratorRetry((attempt) => attempt + 1)
+        return
+      }
+
+      setCollaboratorSuccess(
+        `${selectedSalesRep.name} was added with ${newCollaboratorPermission} permission.`,
+      )
+      setNewCollaboratorSalesRepId('')
+      setNewCollaboratorPermission('VIEW')
+      setDealCollaborators({
+        dealId: deal.id,
+        ownerSalesRepId: deal.ownerSalesRepId,
+        status: 'loading',
+      })
+      setDealCollaboratorRetry((attempt) => attempt + 1)
+      dealCollaboratorsHeadingRef.current?.focus()
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        selectedDealIdRef.current !== deal.id ||
+        selectedDealOwnerIdRef.current?.toLowerCase() !==
+          deal.ownerSalesRepId.toLowerCase()
+      ) {
+        return
+      }
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+        return
+      }
+      if (error instanceof ApiError && error.status === 403) {
+        setCollaboratorError(
+          'Only the Deal owner or a Manager can manage collaborators.',
+        )
+      } else if (error instanceof ApiError && error.status === 404) {
+        setCollaboratorError('This Deal or Sales Rep is no longer available.')
+      } else if (error instanceof ApiError && error.status === 409) {
+        if (error.message.toLowerCase().includes('owner')) {
+          setCollaboratorError(
+            'The Deal owner cannot be added as a collaborator.',
+          )
+        } else if (error.message.toLowerCase().includes('already')) {
+          setCollaboratorError(
+            'This Sales Rep is already a Deal collaborator.',
+          )
+        } else {
+          setCollaboratorError('This Deal has changed. Refresh and try again.')
+        }
+      } else {
+        setCollaboratorError(
+          getDealRequestErrorMessage(
+            error,
+            'Unable to add this collaborator. Check your connection and try again.',
+          ),
+        )
+      }
+    } finally {
+      if (
+        selectedDealIdRef.current === deal.id &&
+        dealCollaboratorActionControllerRef.current === controller
+      ) {
+        dealCollaboratorActionControllerRef.current = null
+        setCollaboratorPendingAction(null)
+      }
+    }
+  }
+
+  async function removeDealCollaborator(
+    deal: SafeDeal,
+    collaborator: SafeDealCollaborator,
+    displayName: string,
+  ) {
+    if (
+      collaboratorPendingAction ||
+      dealCollaboratorActionControllerRef.current ||
+      dealFormMode === 'edit' ||
+      dealFormPending ||
+      deletePending
+    ) {
+      return
+    }
+    if (!canManageDealCollaborators(deal)) {
+      setCollaboratorError(
+        'Only the Deal owner or a Manager can manage collaborators.',
+      )
+      return
+    }
+    if (
+      collaborator.salesRepId.toLowerCase() ===
+      deal.ownerSalesRepId.toLowerCase()
+    ) {
+      setCollaboratorError('The Deal owner is not a collaborator.')
+      return
+    }
+    if (
+      !window.confirm(
+        `Remove ${displayName} from the Deal collaborators?`,
+      )
+    ) {
+      return
+    }
+    if (!sessionToken) {
+      onSessionExpired()
+      return
+    }
+
+    const controller = new AbortController()
+    dealCollaboratorActionControllerRef.current = controller
+    setCollaboratorPendingAction({
+      type: 'remove',
+      salesRepId: collaborator.salesRepId,
+    })
+    setCollaboratorError('')
+    setCollaboratorSuccess('')
+    try {
+      await requestJson(
+        `/deals/${encodeURIComponent(deal.id)}/collaborators/${encodeURIComponent(collaborator.salesRepId)}`,
+        {
+          method: 'DELETE',
+          expectedStatus: 204,
+          token: sessionToken,
+          signal: controller.signal,
+        },
+      )
+      if (
+        controller.signal.aborted ||
+        selectedDealIdRef.current !== deal.id ||
+        selectedDealOwnerIdRef.current?.toLowerCase() !==
+          deal.ownerSalesRepId.toLowerCase()
+      ) {
+        return
+      }
+
+      setCollaboratorSuccess(`${displayName} was removed from this Deal.`)
+      setDealCollaborators({
+        dealId: deal.id,
+        ownerSalesRepId: deal.ownerSalesRepId,
+        status: 'loading',
+      })
+      setDealCollaboratorRetry((attempt) => attempt + 1)
+      dealCollaboratorsHeadingRef.current?.focus()
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        selectedDealIdRef.current !== deal.id ||
+        selectedDealOwnerIdRef.current?.toLowerCase() !==
+          deal.ownerSalesRepId.toLowerCase()
+      ) {
+        return
+      }
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+        return
+      }
+      if (error instanceof ApiError && error.status === 403) {
+        setCollaboratorError(
+          'Only the Deal owner or a Manager can manage collaborators.',
+        )
+      } else if (error instanceof ApiError && error.status === 404) {
+        setCollaboratorError('This Deal is no longer available.')
+      } else if (error instanceof ApiError && error.status === 409) {
+        setCollaboratorError('This Deal has changed. Refresh and try again.')
+      } else {
+        setCollaboratorError(
+          getDealRequestErrorMessage(
+            error,
+            'Unable to remove this collaborator. The list was not changed. Try again.',
+          ),
+        )
+      }
+    } finally {
+      if (
+        selectedDealIdRef.current === deal.id &&
+        dealCollaboratorActionControllerRef.current === controller
+      ) {
+        dealCollaboratorActionControllerRef.current = null
+        setCollaboratorPendingAction(null)
       }
     }
   }
@@ -4365,6 +4970,48 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
     const terminalTransition =
       selectedTransitionStage === 'WON' || selectedTransitionStage === 'LOST'
     const lifecyclePending = lifecyclePendingAction !== null
+    const canManageCollaborators = canManageDealCollaborators(deal)
+    const matchingCollaborators =
+      dealCollaborators?.dealId === deal.id &&
+      dealCollaborators.ownerSalesRepId.toLowerCase() ===
+        deal.ownerSalesRepId.toLowerCase()
+        ? dealCollaborators
+        : null
+    const matchingCollaboratorOptions =
+      dealCollaboratorOptions?.dealId === deal.id &&
+      dealCollaboratorOptions.ownerSalesRepId.toLowerCase() ===
+        deal.ownerSalesRepId.toLowerCase()
+        ? dealCollaboratorOptions
+        : null
+    const visibleCollaborators =
+      matchingCollaborators?.status === 'loaded'
+        ? matchingCollaborators.collaborators.filter(
+            (collaborator) =>
+              collaborator.salesRepId.toLowerCase() !==
+              deal.ownerSalesRepId.toLowerCase(),
+          )
+        : []
+    const collaboratorDirectory = new Map<string, SalesRepOption>()
+    collaboratorDirectory.set(user.id.toLowerCase(), user)
+    if (matchingCollaboratorOptions?.status === 'loaded') {
+      for (const salesRep of matchingCollaboratorOptions.users) {
+        collaboratorDirectory.set(salesRep.id.toLowerCase(), salesRep)
+      }
+    }
+    const ownerDisplay = collaboratorDirectory.get(
+      deal.ownerSalesRepId.toLowerCase(),
+    )
+    const availableCollaboratorOptions =
+      matchingCollaboratorOptions?.status === 'loaded'
+        ? matchingCollaboratorOptions.users.filter(
+            (salesRep) =>
+              !visibleCollaborators.some(
+                (collaborator) =>
+                  collaborator.salesRepId.toLowerCase() ===
+                  salesRep.id.toLowerCase(),
+              ),
+          )
+        : []
 
     return (
       <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
@@ -4375,6 +5022,7 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
               dealFormPending ||
               deletePending ||
               lifecyclePending ||
+              collaboratorPendingAction !== null ||
               deleteConfirmationOpen ||
               Boolean(selectedTransitionStage)
             }
@@ -4391,6 +5039,7 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
                 dealFormPending ||
                 deletePending ||
                 lifecyclePending ||
+                collaboratorPendingAction !== null ||
                 deleteConfirmationOpen ||
                 Boolean(selectedTransitionStage)
               }
@@ -4475,8 +5124,10 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2
-                  className="text-base font-semibold text-slate-900"
+                  className="text-base font-semibold text-slate-900 focus:outline-none"
                   id="deal-lifecycle-heading"
+                  ref={dealLifecycleHeadingRef}
+                  tabIndex={-1}
                 >
                   Deal lifecycle
                 </h2>
@@ -4695,6 +5346,291 @@ function DealsModule({ user, sessionToken, onSessionExpired }: DealsModuleProps)
               >
                 {lifecycleError}
               </p>
+            )}
+          </section>
+        )}
+
+        {!deleteConfirmationOpen && (
+          <section
+            aria-labelledby="deal-collaborators-heading"
+            className="mt-6 border-t border-slate-100 pt-6"
+          >
+            <div className="mb-5">
+              <h2
+                className="text-base font-semibold text-slate-900 focus:outline-none"
+                id="deal-collaborators-heading"
+                ref={dealCollaboratorsHeadingRef}
+                tabIndex={-1}
+              >
+                Collaborators
+              </h2>
+              <p className="mt-2 text-sm text-slate-600">
+                Only Deal-specific collaborators are shown. Company collaborators
+                do not grant access to this Deal.
+              </p>
+            </div>
+
+            <div className="mb-5 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-blue-800">
+                Deal owner · not a collaborator
+              </p>
+              <p className="mt-1 text-sm font-semibold text-slate-900">
+                {ownerDisplay?.name ??
+                  `Sales Rep (${deal.ownerSalesRepId})`}
+              </p>
+              <p className="mt-1 text-sm text-slate-600">
+                {ownerDisplay?.email ?? deal.ownerSalesRepId}
+              </p>
+            </div>
+
+            {(!matchingCollaborators ||
+              matchingCollaborators.status === 'loading') && (
+              <p
+                aria-live="polite"
+                className="rounded-xl border border-slate-200 px-4 py-5 text-sm text-slate-600"
+                role="status"
+              >
+                Loading Deal collaborators…
+              </p>
+            )}
+            {matchingCollaborators?.status === 'error' && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+                role="alert"
+              >
+                <span>{matchingCollaborators.message}</span>
+                <button
+                  className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2 focus:outline-none focus:ring-4 focus:ring-rose-200"
+                  onClick={() =>
+                    retryDealLifecycleAccess(deal, 'collaborators')
+                  }
+                  type="button"
+                >
+                  Retry collaborator list
+                </button>
+              </div>
+            )}
+            {matchingCollaborators?.status === 'loaded' &&
+              visibleCollaborators.length === 0 && (
+                <p className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-600">
+                  No Deal collaborators have been added.
+                </p>
+              )}
+            {matchingCollaborators?.status === 'loaded' &&
+              visibleCollaborators.length > 0 && (
+                <ul className="space-y-3">
+                  {visibleCollaborators.map((collaborator) => {
+                    const salesRep = collaboratorDirectory.get(
+                      collaborator.salesRepId.toLowerCase(),
+                    )
+                    const displayName =
+                      salesRep?.name ??
+                      `Sales Rep (${collaborator.salesRepId})`
+                    const removing =
+                      collaboratorPendingAction?.type === 'remove' &&
+                      collaboratorPendingAction.salesRepId.toLowerCase() ===
+                        collaborator.salesRepId.toLowerCase()
+
+                    return (
+                      <li
+                        className="flex flex-col gap-3 rounded-xl border border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between"
+                        key={collaborator.salesRepId}
+                      >
+                        <div className="min-w-0">
+                          <p className="break-words text-sm font-semibold text-slate-900">
+                            {displayName}
+                          </p>
+                          <p className="mt-1 break-all text-sm text-slate-600">
+                            {salesRep?.email ?? 'Contact details unavailable'}
+                          </p>
+                          <p className="mt-2 text-sm text-slate-700">
+                            <span className="font-semibold">
+                              {collaborator.permission}
+                            </span>
+                            {' — '}
+                            {collaborator.permission === 'VIEW'
+                              ? 'Can view this Deal.'
+                              : 'Can view and edit this Deal and use available stage transitions.'}
+                          </p>
+                        </div>
+                        {canManageCollaborators && (
+                          <button
+                            aria-label={`Remove ${displayName} from this Deal`}
+                            className="shrink-0 rounded-lg border border-rose-300 px-3 py-2 text-sm font-semibold text-rose-800 transition hover:bg-rose-50 focus:outline-none focus:ring-4 focus:ring-rose-100 disabled:cursor-not-allowed disabled:opacity-60"
+                            disabled={
+                              collaboratorPendingAction !== null ||
+                              dealFormMode === 'edit' ||
+                              dealFormPending ||
+                              deletePending
+                            }
+                            onClick={() =>
+                              void removeDealCollaborator(
+                                deal,
+                                collaborator,
+                                displayName,
+                              )
+                            }
+                            type="button"
+                          >
+                            {removing ? 'Removing…' : 'Remove'}
+                          </button>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+
+            {collaboratorError && (
+              <p
+                className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+                role="alert"
+              >
+                {collaboratorError}
+              </p>
+            )}
+            {collaboratorSuccess && (
+              <p
+                aria-live="polite"
+                className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+                role="status"
+              >
+                {collaboratorSuccess}
+              </p>
+            )}
+
+            {canManageCollaborators && (
+              <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
+                <h3 className="font-semibold text-slate-900">
+                  Add a Deal collaborator
+                </h3>
+                <p className="mt-1 text-sm text-slate-600">
+                  VIEW allows viewing the Deal. EDIT allows viewing, editing, and
+                  available stage transitions. The Deal owner cannot be added here.
+                </p>
+
+                {matchingCollaboratorOptions?.status === 'error' && (
+                  <div
+                    className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-white px-4 py-3 text-sm text-rose-800"
+                    role="alert"
+                  >
+                    <span>{matchingCollaboratorOptions.message}</span>
+                    <button
+                      className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2 focus:outline-none focus:ring-4 focus:ring-rose-200"
+                      onClick={() => {
+                        setDealCollaboratorOptions({
+                          dealId: deal.id,
+                          ownerSalesRepId: deal.ownerSalesRepId,
+                          status: 'loading',
+                        })
+                        setDealCollaboratorOptionsRetry(
+                          (attempt) => attempt + 1,
+                        )
+                        dealCollaboratorsHeadingRef.current?.focus()
+                      }}
+                      type="button"
+                    >
+                      Retry Sales Rep lookup
+                    </button>
+                  </div>
+                )}
+
+                {(!matchingCollaboratorOptions ||
+                  matchingCollaboratorOptions.status === 'loading') && (
+                  <p
+                    aria-live="polite"
+                    className="mt-4 text-sm text-slate-600"
+                    role="status"
+                  >
+                    Loading eligible Sales Reps…
+                  </p>
+                )}
+
+                {matchingCollaboratorOptions?.status === 'loaded' && (
+                  <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label
+                        className="block text-sm font-medium text-slate-700"
+                        htmlFor="deal-collaborator-sales-rep"
+                      >
+                        Sales Rep
+                      </label>
+                      <select
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-100"
+                        disabled={
+                          collaboratorPendingAction !== null ||
+                          dealFormMode === 'edit' ||
+                          dealFormPending ||
+                          deletePending ||
+                          matchingCollaborators?.status !== 'loaded' ||
+                          availableCollaboratorOptions.length === 0
+                        }
+                        id="deal-collaborator-sales-rep"
+                        onChange={(event) => {
+                          setNewCollaboratorSalesRepId(event.target.value)
+                          setCollaboratorError('')
+                        }}
+                        value={newCollaboratorSalesRepId}
+                      >
+                        <option value="">Select a Sales Rep</option>
+                        {availableCollaboratorOptions.map((salesRep) => (
+                          <option key={salesRep.id} value={salesRep.id}>
+                            {salesRep.name} ({salesRep.email})
+                          </option>
+                        ))}
+                      </select>
+                      {availableCollaboratorOptions.length === 0 && (
+                        <p className="mt-2 text-sm text-slate-500">
+                          No eligible Sales Reps are available to add.
+                        </p>
+                      )}
+                    </div>
+                    <div>
+                      <label
+                        className="block text-sm font-medium text-slate-700"
+                        htmlFor="deal-collaborator-permission"
+                      >
+                        Permission
+                      </label>
+                      <select
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-100"
+                        disabled={collaboratorPendingAction !== null}
+                        id="deal-collaborator-permission"
+                        onChange={(event) => {
+                          setNewCollaboratorPermission(
+                            event.target.value === 'EDIT' ? 'EDIT' : 'VIEW',
+                          )
+                          setCollaboratorError('')
+                        }}
+                        value={newCollaboratorPermission}
+                      >
+                        <option value="VIEW">VIEW — view only</option>
+                        <option value="EDIT">EDIT — view and edit</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2 sm:flex sm:justify-end">
+                      <button
+                        className="w-full rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:bg-blue-400 sm:w-auto"
+                        disabled={
+                          collaboratorPendingAction !== null ||
+                          dealFormMode === 'edit' ||
+                          dealFormPending ||
+                          deletePending ||
+                          matchingCollaborators?.status !== 'loaded' ||
+                          availableCollaboratorOptions.length === 0 ||
+                          !newCollaboratorSalesRepId
+                        }
+                        onClick={() => void addDealCollaborator(deal)}
+                        type="button"
+                      >
+                        {collaboratorPendingAction?.type === 'add'
+                          ? 'Adding collaborator…'
+                          : 'Add collaborator'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
           </section>
         )}

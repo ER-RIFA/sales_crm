@@ -166,7 +166,16 @@ test('Deal VIEW and EDIT collaborators have the intended access', async () => {
   const deal = await createDeal(owner.id, company.id)
   const ownerAuthorization = auth(owner)
 
-  assert.equal((await addDealCollaborator(deal.id, ownerAuthorization, viewer.id)).status, 201)
+  const viewerMembership = await addDealCollaborator(
+    deal.id,
+    ownerAuthorization,
+    viewer.id,
+  )
+  assert.equal(viewerMembership.status, 201)
+  assert.deepEqual(viewerMembership.body.collaborator, {
+    salesRepId: viewer.id,
+    permission: 'VIEW',
+  })
   const viewRead = await request(app)
     .get(`/api/deals/${deal.id}`)
     .set('Authorization', auth(viewer))
@@ -180,9 +189,41 @@ test('Deal VIEW and EDIT collaborators have the intended access', async () => {
   assert.equal(viewList.body.deals.length, 1)
   assert.equal(viewUpdate.status, 403)
 
-  assert.equal((await addDealCollaborator(deal.id, ownerAuthorization, editor.id, 'EDIT')).status, 201)
+  const editorMembership = await addDealCollaborator(
+    deal.id,
+    ownerAuthorization,
+    editor.id,
+    'EDIT',
+  )
+  assert.equal(editorMembership.status, 201)
+  assert.deepEqual(editorMembership.body.collaborator, {
+    salesRepId: editor.id,
+    permission: 'EDIT',
+  })
+  const collaboratorList = await request(app)
+    .get(`/api/deals/${deal.id}/collaborators`)
+    .set('Authorization', ownerAuthorization)
+  assert.equal(collaboratorList.status, 200)
+  assert.equal(collaboratorList.body.collaborators.length, 2)
+  assert.equal(
+    collaboratorList.body.collaborators.find(
+      (collaborator: { salesRepId: string; permission: 'VIEW' | 'EDIT' }) =>
+        collaborator.salesRepId === viewer.id,
+    )?.permission,
+    'VIEW',
+  )
+  assert.equal(
+    collaboratorList.body.collaborators.find(
+      (collaborator: { salesRepId: string; permission: 'VIEW' | 'EDIT' }) =>
+        collaborator.salesRepId === editor.id,
+    )?.permission,
+    'EDIT',
+  )
   const editRead = await request(app)
     .get(`/api/deals/${deal.id}`)
+    .set('Authorization', auth(editor))
+  const editCollaboratorList = await request(app)
+    .get(`/api/deals/${deal.id}/collaborators`)
     .set('Authorization', auth(editor))
   const editUpdate = await request(app)
     .patch(`/api/deals/${deal.id}`)
@@ -197,6 +238,7 @@ test('Deal VIEW and EDIT collaborators have the intended access', async () => {
     .set('Authorization', auth(editor))
 
   assert.equal(editRead.status, 200)
+  assert.equal(editCollaboratorList.status, 200)
   assert.equal(editUpdate.status, 200)
   assert.equal(editUpdate.body.deal.title, 'Editor update')
   assert.equal(ownershipChange.status, 403)
@@ -217,10 +259,14 @@ test('Company collaboration does not grant access to related Deals', async () =>
   const dealRead = await request(app)
     .get(`/api/deals/${deal.id}`)
     .set('Authorization', auth(collaborator))
+  const dealCollaboratorList = await request(app)
+    .get(`/api/deals/${deal.id}/collaborators`)
+    .set('Authorization', auth(collaborator))
   const dealList = await request(app).get('/api/deals').set('Authorization', auth(collaborator))
 
   assert.equal(companyRead.status, 200)
   assert.equal(dealRead.status, 404)
+  assert.equal(dealCollaboratorList.status, 404)
   assert.deepEqual(dealList.body.deals, [])
 })
 
@@ -415,6 +461,63 @@ test('Collaborator lists are readable by resource readers but hidden from unrela
   assert.equal('email' in companyResponses[1].body.collaborators[0], false)
 })
 
+test('Deal collaborator options are scoped to Managers and Deal owners', async () => {
+  const manager = await createUser('MANAGER', 'deal-options-manager@example.com')
+  const owner = await createUser('SALES_REP', 'deal-options-owner@example.com')
+  const viewer = await createUser('SALES_REP', 'deal-options-viewer@example.com')
+  const target = await createUser('SALES_REP', 'deal-options-target@example.com')
+  const unrelated = await createUser('SALES_REP', 'deal-options-unrelated@example.com')
+  const companyOnly = await createUser('SALES_REP', 'deal-options-company-only@example.com')
+  const company = await createCompany(owner.id)
+  const deal = await createDeal(owner.id, company.id)
+  await addDealCollaborator(deal.id, auth(owner), viewer.id, 'VIEW')
+  await addCompanyCollaborator(company.id, auth(owner), companyOnly.id, 'EDIT')
+
+  const [ownerOptions, managerOptions, viewerOptions, unrelatedOptions, companyOnlyOptions] =
+    await Promise.all([
+      request(app)
+        .get(`/api/deals/${deal.id}/collaborator-options`)
+        .set('Authorization', auth(owner)),
+      request(app)
+        .get(`/api/deals/${deal.id}/collaborator-options`)
+        .set('Authorization', auth(manager)),
+      request(app)
+        .get(`/api/deals/${deal.id}/collaborator-options`)
+        .set('Authorization', auth(viewer)),
+      request(app)
+        .get(`/api/deals/${deal.id}/collaborator-options`)
+        .set('Authorization', auth(unrelated)),
+      request(app)
+        .get(`/api/deals/${deal.id}/collaborator-options`)
+        .set('Authorization', auth(companyOnly)),
+    ])
+
+  for (const response of [ownerOptions, managerOptions]) {
+    assert.equal(response.status, 200)
+    assert.deepEqual(
+      response.body.users.map((user: { id: string }) => user.id).sort(),
+      [viewer.id, target.id, unrelated.id, companyOnly.id].sort(),
+    )
+    assert.equal(
+      response.body.users.some((user: { id: string }) => user.id === owner.id),
+      false,
+    )
+    for (const user of response.body.users) {
+      assert.deepEqual(Object.keys(user).sort(), ['email', 'id', 'name'])
+      assert.equal(typeof user.name, 'string')
+      assert.equal(typeof user.email, 'string')
+    }
+  }
+  assert.equal(viewerOptions.status, 403)
+  assert.equal(unrelatedOptions.status, 404)
+  assert.equal(companyOnlyOptions.status, 404)
+
+  const missingDeal = await request(app)
+    .get('/api/deals/507f1f77bcf86cd799439011/collaborator-options')
+    .set('Authorization', auth(manager))
+  assert.equal(missingDeal.status, 404)
+})
+
 test('Membership removal is idempotent and invalid resource access is concealed', async () => {
   const owner = await createUser('SALES_REP', 'collaborator-remove-owner@example.com')
   const unrelated = await createUser('SALES_REP', 'collaborator-remove-unrelated@example.com')
@@ -459,11 +562,20 @@ test('All collaborator endpoints require authentication', async () => {
     request(app).post(`/api/companies/${companyId}/collaborators`).send({}),
     request(app).delete(`/api/companies/${companyId}/collaborators/${salesRepId}`),
     request(app).get(`/api/deals/${dealId}/collaborators`),
+    request(app).get(`/api/deals/${dealId}/collaborator-options`),
     request(app).post(`/api/deals/${dealId}/collaborators`).send({}),
     request(app).delete(`/api/deals/${dealId}/collaborators/${salesRepId}`),
   ])
 
-  assert.deepEqual(responses.map((response) => response.status), [401, 401, 401, 401, 401, 401])
+  assert.deepEqual(responses.map((response) => response.status), [
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+  ])
 })
 
 test('Non-Managers cannot access archived Companies as owner or collaborator', async () => {

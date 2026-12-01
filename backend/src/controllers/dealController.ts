@@ -12,6 +12,7 @@ import {
   exportDealsCsv,
   getDeal,
   listDealCollaborators,
+  listDealCollaboratorOptions,
   listDealActivity,
   listDeals,
   removeDealCollaborator,
@@ -207,6 +208,14 @@ export async function listDealCollaboratorRecords(
 ): Promise<void> {
   const collaborators = await listDealCollaborators(getDealId(request), getAuth(request))
   response.json({ collaborators })
+}
+
+export async function listDealCollaboratorOptionsRecord(
+  request: Request,
+  response: Response,
+): Promise<void> {
+  const users = await listDealCollaboratorOptions(getDealId(request), getAuth(request))
+  response.json({ users })
 }
 
 export async function addDealCollaboratorRecord(
