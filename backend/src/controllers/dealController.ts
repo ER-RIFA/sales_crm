@@ -2,6 +2,7 @@ import type { Request, Response } from 'express'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { HttpError } from '../errors/HttpError.ts'
+import { getPathObjectId } from './requestValidation.ts'
 import {
   addDealCollaborator,
   addDealNote,
@@ -49,11 +50,7 @@ function getAuth(request: Request) {
 }
 
 function getDealId(request: Request): string {
-  const { dealId } = request.params
-  if (typeof dealId !== 'string') {
-    throw new HttpError('Invalid deal ID.', 400)
-  }
-  return dealId
+  return getPathObjectId(request, 'dealId', 'Invalid deal ID.')
 }
 
 export async function createDealRecord(request: Request, response: Response): Promise<void> {
@@ -261,10 +258,7 @@ export async function removeDealCollaboratorRecord(
   request: Request,
   response: Response,
 ): Promise<void> {
-  const { salesRepId } = request.params
-  if (typeof salesRepId !== 'string') {
-    throw new HttpError('Invalid Sales Rep ID.', 400)
-  }
+  const salesRepId = getPathObjectId(request, 'salesRepId', 'Invalid Sales Rep ID.')
   await removeDealCollaborator(getDealId(request), salesRepId, getAuth(request))
   response.sendStatus(204)
 }

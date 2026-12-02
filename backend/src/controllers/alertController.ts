@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express'
 import { HttpError } from '../errors/HttpError.ts'
 import { dismissPastDueAlert, listPastDueAlerts } from '../services/pastDueAlertService.ts'
+import { getPathObjectId } from './requestValidation.ts'
 
 function getAuth(request: Request) {
   if (!request.auth) {
@@ -21,11 +22,7 @@ export async function dismissPastDueAlertRecord(
   request: Request,
   response: Response,
 ): Promise<void> {
-  const { dealId } = request.params
-  if (typeof dealId !== 'string') {
-    throw new HttpError('Invalid Deal ID.', 400)
-  }
-
+  const dealId = getPathObjectId(request, 'dealId', 'Invalid Deal ID.')
   await dismissPastDueAlert(dealId, getAuth(request), new Date())
   response.sendStatus(204)
 }

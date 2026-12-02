@@ -1,5 +1,6 @@
 import mongoose from 'mongoose'
 import { env } from './config/env.ts'
+import { Company } from './models/Company.ts'
 import { CompanyCollaborator } from './models/CompanyCollaborator.ts'
 import { DealCollaborator } from './models/DealCollaborator.ts'
 import { DealActivity } from './models/DealActivity.ts'
@@ -20,6 +21,7 @@ export async function connectToDatabase(): Promise<void> {
   try {
     await Promise.all([
       User.init(),
+      Company.init(),
       Deal.init(),
       DealActivity.init(),
       CompanyCollaborator.init(),
@@ -27,7 +29,7 @@ export async function connectToDatabase(): Promise<void> {
     ])
   } catch {
     throw new Error(
-      'Unable to initialize required MongoDB indexes for User, Deal, DealActivity, CompanyCollaborator, and DealCollaborator.',
+      'Unable to initialize required MongoDB indexes for User, Company, Deal, DealActivity, CompanyCollaborator, and DealCollaborator.',
     )
   }
 }

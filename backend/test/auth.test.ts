@@ -94,8 +94,10 @@ const companyDetails = {
   website: 'https://northwind.example',
 }
 
-test('connects to a valid MongoDB URI', () => {
+test('connects to a valid MongoDB URI and initializes Company indexes', async () => {
   assert.equal(mongoose.default.connection.readyState, 1)
+  const indexes = await Company.collection.indexes()
+  assert.ok(indexes.some((index) => index.name === 'ownerSalesRep_1_archivedAt_1'))
 })
 
 test('registration creates a normalized sales representative with a password hash', async () => {
@@ -329,6 +331,10 @@ test('company validation rejects missing, malformed and unknown fields', async (
   const malformedId = await request(app)
     .get('/api/companies/not-an-object-id')
     .set('Authorization', authorization)
+  const overlongPatch = await request(app)
+    .patch('/api/companies/507f1f77bcf86cd799439011')
+    .set('Authorization', authorization)
+    .send({ name: 'C'.repeat(201) })
   const nonCanonicalObjectId = await request(app)
     .get('/api/companies/0123456789ab')
     .set('Authorization', authorization)
@@ -339,6 +345,7 @@ test('company validation rejects missing, malformed and unknown fields', async (
   assert.equal(emptyUpdate.status, 400)
   assert.equal(malformedId.status, 400)
   assert.equal(nonCanonicalObjectId.status, 400)
+  assert.equal(overlongPatch.status, 400)
 })
 
 test('sales representatives create companies for themselves and only see their own', async () => {

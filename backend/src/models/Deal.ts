@@ -69,6 +69,8 @@ const dealSchema = new Schema<DealDocument>(
 
 dealSchema.index({ ownerSalesRep: 1 })
 dealSchema.index({ company: 1 })
+dealSchema.index({ ownerSalesRep: 1, updatedAt: -1 })
+dealSchema.index({ stage: 1, expectedCloseDate: 1 })
 dealSchema.index({ stage: 1 })
 
 export const Deal = model<DealDocument>('Deal', dealSchema)

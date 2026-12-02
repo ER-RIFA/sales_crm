@@ -1,24 +1,23 @@
 import { z } from 'zod'
+import { objectIdSchema } from './sharedValidators.ts'
 
 const companyFields = {
-  name: z.string().trim().min(1),
-  industry: z.string().trim().min(1),
-  website: z.string().trim().url(),
+  name: z.string().trim().min(1).max(200, 'must be at most 200 characters'),
+  industry: z.string().trim().min(1).max(100, 'must be at most 100 characters'),
+  website: z.string().trim().max(2048, 'must be at most 2048 characters').url(),
 }
-
-const ownerSalesRepIdSchema = z.string().regex(/^[\da-f]{24}$/i)
 
 export const createCompanySchema = z
   .object({
     ...companyFields,
-    ownerSalesRepId: ownerSalesRepIdSchema.optional(),
+    ownerSalesRepId: objectIdSchema.optional(),
   })
   .strict()
 
 export const updateCompanySchema = z
   .object({
     ...companyFields,
-    ownerSalesRepId: ownerSalesRepIdSchema,
+    ownerSalesRepId: objectIdSchema,
   })
   .partial()
   .strict()

@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express'
 import { HttpError } from '../errors/HttpError.ts'
+import { getPathObjectId } from './requestValidation.ts'
 import {
   archiveCompany,
   addCompanyCollaborator,
@@ -33,11 +34,7 @@ function getAuth(request: Request) {
 }
 
 function getCompanyId(request: Request): string {
-  const { companyId } = request.params
-  if (typeof companyId !== 'string') {
-    throw new HttpError('Invalid company ID.', 400)
-  }
-  return companyId
+  return getPathObjectId(request, 'companyId', 'Invalid company ID.')
 }
 
 export async function createCompanyRecord(request: Request, response: Response): Promise<void> {
@@ -133,10 +130,7 @@ export async function removeCompanyCollaboratorRecord(
   request: Request,
   response: Response,
 ): Promise<void> {
-  const { salesRepId } = request.params
-  if (typeof salesRepId !== 'string') {
-    throw new HttpError('Invalid Sales Rep ID.', 400)
-  }
+  const salesRepId = getPathObjectId(request, 'salesRepId', 'Invalid Sales Rep ID.')
   await removeCompanyCollaborator(getCompanyId(request), salesRepId, getAuth(request))
   response.sendStatus(204)
 }

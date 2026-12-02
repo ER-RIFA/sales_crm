@@ -2,8 +2,7 @@ import { Types } from 'mongoose'
 import { z } from 'zod'
 import { DEAL_ACTIVITY_TYPES } from '../types/dealActivity.ts'
 import { DEAL_STAGES } from '../types/dealLifecycle.ts'
-
-const objectIdSchema = z.string().regex(/^[\da-f]{24}$/i)
+import { objectIdSchema } from './sharedValidators.ts'
 
 const dealIdsSchema = z
   .array(objectIdSchema)
@@ -21,7 +20,7 @@ const dealIdsSchema = z
 const decimalValueSchema = z
   .string()
   .trim()
-  .regex(/^-?\d+(?:\.\d+)?$/)
+  .regex(/^\d+(?:\.\d+)?$/, 'must be a non-negative decimal string')
   .refine((value) => {
     try {
       Types.Decimal128.fromString(value)
@@ -32,7 +31,7 @@ const decimalValueSchema = z
   }, 'must fit the Decimal128 precision and range')
 
 const dealFields = {
-  title: z.string().trim().min(1),
+  title: z.string().trim().min(1).max(200, 'must be at most 200 characters'),
   value: decimalValueSchema,
   expectedCloseDate: z.iso.datetime({ offset: true }).transform((value) => new Date(value)),
   companyId: objectIdSchema,
@@ -57,7 +56,7 @@ export const updateDealSchema = z
 export const transitionDealStageSchema = z
   .object({
     stage: z.enum(DEAL_STAGES),
-    reason: z.string().optional(),
+    reason: z.string().max(2000, 'must be at most 2000 characters').optional(),
   })
   .strict()
 
@@ -79,19 +78,20 @@ export const reopenDealSchema = z.object({}).strict()
 
 export const addDealNoteSchema = z
   .object({
-    note: z.string().trim().min(1),
+    note: z.string().trim().min(1).max(5000, 'must be at most 5000 characters'),
   })
   .strict()
 
 const positiveIntegerQuerySchema = z
   .string()
+  .max(16, 'must be at most 16 digits')
   .regex(/^[1-9]\d*$/)
   .transform(Number)
   .refine(Number.isSafeInteger)
 
 export const listDealsQuerySchema = z
   .object({
-    search: z.string().trim().min(1).optional(),
+    search: z.string().trim().min(1).max(100, 'must be at most 100 characters').optional(),
     companyId: objectIdSchema.optional(),
     stage: z.enum(DEAL_STAGES).optional(),
     ownerSalesRepId: objectIdSchema.optional(),

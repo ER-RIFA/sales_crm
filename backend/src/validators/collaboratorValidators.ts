@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { COLLABORATOR_PERMISSIONS } from '../types/collaboration.ts'
-
-export const objectIdSchema = z.string().regex(/^[\da-f]{24}$/i)
+import { objectIdSchema } from './sharedValidators.ts'
 
 export const addCollaboratorSchema = z
   .object({

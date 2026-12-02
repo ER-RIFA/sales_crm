@@ -14,6 +14,10 @@ export interface SafeUser {
   updatedAt: Date
 }
 
+export async function hashPassword(password: string): Promise<string> {
+  return bcrypt.hash(password, 12)
+}
+
 function toSafeUser(user: UserDocument): SafeUser {
   return {
     id: user._id.toString(),
@@ -35,7 +39,7 @@ function isDuplicateEmailError(error: unknown): boolean {
 }
 
 export async function register(input: RegisterInput): Promise<SafeUser> {
-  const passwordHash = await bcrypt.hash(input.password, 12)
+  const passwordHash = await hashPassword(input.password)
 
   try {
     const user = await User.create({

@@ -1,0 +1,14 @@
+{
+  "rewrites": [
+    { "source": "/login", "destination": "/index.html" },
+    { "source": "/register", "destination": "/index.html" },
+    { "source": "/companies", "destination": "/index.html" },
+    { "source": "/companies/:id", "destination": "/index.html" },
+    { "source": "/deals", "destination": "/index.html" },
+    { "source": "/deals/:id", "destination": "/index.html" },
+    { "source": "/pipeline", "destination": "/index.html" },
+    { "source": "/reports", "destination": "/index.html" },
+    { "source": "/collaborators", "destination": "/index.html" },
+    { "source": "/activity", "destination": "/index.html" }
+  ]
+}

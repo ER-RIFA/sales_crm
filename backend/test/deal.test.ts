@@ -213,6 +213,16 @@ test('all Deal endpoints require authentication', async () => {
   )
 })
 
+test('Deal schema initializes the required compound query indexes', async () => {
+  const indexes = await Deal.collection.indexes()
+  const indexNames = indexes.map((index) => index.name)
+
+  assert.ok(indexNames.includes('ownerSalesRep_1_updatedAt_-1'))
+  assert.ok(indexNames.includes('stage_1_expectedCloseDate_1'))
+  assert.ok(indexNames.includes('ownerSalesRep_1'))
+  assert.ok(indexNames.includes('stage_1'))
+})
+
 test('Deal validation rejects missing, malformed, out-of-range and unexpected values', async () => {
   const owner = await createTestUser('SALES_REP', 'deal-validation@example.com')
   const company = await createTestCompany(owner._id.toString())
@@ -247,6 +257,10 @@ test('Deal validation rejects missing, malformed, out-of-range and unexpected va
     .post('/api/deals')
     .set('Authorization', authorization)
     .send({ ...details, value: 1234.56 })
+  const negativeValue = await request(app)
+    .post('/api/deals')
+    .set('Authorization', authorization)
+    .send({ ...details, value: '-0.01' })
   const excessivePrecision = await request(app)
     .post('/api/deals')
     .set('Authorization', authorization)
@@ -276,6 +290,7 @@ test('Deal validation rejects missing, malformed, out-of-range and unexpected va
   assert.equal(missingExpectedCloseDate.status, 400)
   assert.equal(missingCompany.status, 400)
   assert.equal(numericValue.status, 400)
+  assert.equal(negativeValue.status, 400)
   assert.equal(excessivePrecision.status, 400)
   assert.equal(outOfRange.status, 400)
   assert.equal(invalidDate.status, 400)
@@ -916,12 +931,18 @@ test('PATCH rejects invalid, non-string, excessive-precision and out-of-range de
   const authorization = `Bearer ${bearerToken(owner)}`
   const invalidValues = [
     'not-a-decimal',
+    '-123.4500',
     1234.56,
     '12345678901234567890123456789012345',
     `1${'0'.repeat(7000)}`,
   ]
+  const overlongTitle = await request(app)
+    .patch(`/api/deals/${dealId}`)
+    .set('Authorization', authorization)
+    .send({ title: 'T'.repeat(201) })
 
   assert.equal(created.status, 201)
+  assert.equal(overlongTitle.status, 400)
   for (const value of invalidValues) {
     const response = await request(app)
       .patch(`/api/deals/${dealId}`)
@@ -946,7 +967,6 @@ test('PATCH accepts Decimal128 boundary values and rejects scientific notation',
   const authorization = `Bearer ${bearerToken(owner)}`
   const validValues = [
     ['9999999999999999999999999999999999', '9999999999999999999999999999999999'],
-    ['-123.4500', '-123.4500'],
     ['0000.00100', '0.00100'],
   ]
 
