@@ -4,6 +4,8 @@ import type { SafeUser, PastDueAlert, PastDueAlertsResponse } from '../api/contr
 import { PastDueAlertPanel } from '../features/alerts/PastDueAlertPanel'
 import { APP_NAVIGATION, type AppModule } from './navigation'
 import { PrimaryNavigation } from './PrimaryNavigation'
+import salesCrmIcon from '../assets/salescrm-icon.png'
+import salesCrmWordmark from '../assets/salescrm-wordmark.png'
 
 interface WorkspaceLayoutProps {
   user: SafeUser
@@ -88,16 +90,10 @@ export function WorkspaceLayout({
     <div className="min-h-screen bg-paper-white text-ink-black">
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-hairline bg-paper-white lg:flex">
         <div className="flex h-20 items-center gap-3 border-b border-hairline px-6">
-          <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-warm-charcoal text-sm font-medium text-paper-white">
-            SC
-          </div>
-          <div>
-            <p className="font-semibold leading-5 text-slate-900">Sales CRM</p>
-            <p className="text-xs text-slate-500">Sales workspace</p>
-          </div>
+          <img alt="Sales CRM" className="h-12 w-auto" src={salesCrmWordmark} />
         </div>
         <div className="flex-1 overflow-y-auto px-4 py-6">
-          <p className="mb-3 px-3 text-xs font-semibold uppercase tracking-wide text-slate-400">
+          <p className="mb-3 px-3 text-xs font-medium text-slate-400">
             Workspace
           </p>
           <PrimaryNavigation
@@ -142,9 +138,11 @@ export function WorkspaceLayout({
                   )}
                 </svg>
               </button>
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-700 text-xs font-bold text-white lg:hidden">
-                SC
-              </div>
+              <img
+                alt=""
+                className="h-10 w-10 shrink-0 rounded-[10px] lg:hidden"
+                src={salesCrmIcon}
+              />
               <div className="min-w-0">
                 <p className="truncate font-semibold leading-5 text-slate-900">Sales CRM</p>
                 <p className="truncate text-xs text-slate-500">{activeModuleLabel}</p>

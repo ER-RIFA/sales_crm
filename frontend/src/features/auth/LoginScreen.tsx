@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ApiError, getNetworkErrorMessage } from '../../api/contracts'
 import type { LoginResponse, ApiErrorDetail } from '../../api/contracts'
+import salesCrmWordmark from '../../assets/salescrm-wordmark.png'
 
 interface LoginScreenProps {
   sessionExpired: boolean
@@ -171,13 +172,7 @@ export function LoginScreen({
     <main className="flex min-h-screen items-center justify-center bg-fog px-4 py-10 text-ink-black">
       <section className="w-full max-w-md rounded-xl border border-hairline bg-paper-white p-7 shadow-sm sm:p-9">
         <div className="mb-8 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-warm-charcoal text-sm font-medium text-paper-white">
-            SC
-          </div>
-          <div>
-            <p className="text-sm font-medium text-ink-black">Sales CRM</p>
-            <p className="text-xs text-graphite">Sales workspace</p>
-          </div>
+          <img alt="Sales CRM" className="h-14 w-auto" src={salesCrmWordmark} />
         </div>
 
         <h1 className="text-[32px]">
