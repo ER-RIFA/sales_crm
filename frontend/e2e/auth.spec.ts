@@ -211,6 +211,60 @@ test('Manager can log in and access the dashboard', async ({ page }) => {
   await expect(page.getByText('Deals Lost This Month')).toBeVisible()
 })
 
+test('pipeline currency values stay within KPI cards at desktop, tablet, and mobile widths', async ({ page }) => {
+  const longCurrencyValue = '1234567890123.4567'
+  await mockAuthenticatedSession(page, manager, {
+    dashboardData: {
+      ...dashboard,
+      totalPipelineValue: { value: longCurrencyValue },
+      weightedPipelineValue: { value: longCurrencyValue },
+    },
+  })
+
+  await page.goto('/login')
+  await page.getByLabel('Email').fill(manager.email)
+  await page.getByLabel('Password').fill('test-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page).toHaveURL('/')
+
+  const labels = [
+    'Open Deals',
+    'Total Pipeline Value',
+    'Weighted Pipeline Value',
+    'Deals Won This Month',
+    'Deals Lost This Month',
+  ]
+  const expectedCurrency = '₹12,34,56,78,90,123.4567'
+
+  for (const viewport of [
+    { width: 1440, height: 1000 },
+    { width: 768, height: 1024 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(viewport)
+
+    for (const label of labels) {
+      const card = page.getByText(label, { exact: true }).locator('..')
+      await expect(card).toBeVisible()
+      await expect(card).toHaveCount(1)
+    }
+
+    for (const label of ['Total Pipeline Value', 'Weighted Pipeline Value']) {
+      const card = page.getByText(label, { exact: true }).locator('..')
+      const value = card.locator('p').nth(1)
+      await expect(value).toHaveText(expectedCurrency)
+      const dimensions = await value.evaluate((element) => ({
+        clientWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth,
+        right: element.getBoundingClientRect().right,
+        cardRight: element.closest('article')!.getBoundingClientRect().right,
+      }))
+      expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.clientWidth)
+      expect(dimensions.right).toBeLessThanOrEqual(dimensions.cardRight)
+    }
+  }
+})
+
 test('Sales Rep can log in and access the dashboard', async ({ page }) => {
   await mockAuthenticatedSession(page, salesRep, { dashboardData: salesRepDashboard })
 

@@ -29,13 +29,17 @@ interface MetricCardProps {
   label: string
   value: string
   supportingText: string
+  wrapValue?: boolean
 }
 
-function MetricCard({ label, value, supportingText }: MetricCardProps) {
+function MetricCard({ label, value, supportingText, wrapValue = false }: MetricCardProps) {
   return (
     <article className="min-w-0 rounded-xl border border-hairline bg-paper-white p-5 shadow-sm">
       <p className="text-sm text-graphite">{label}</p>
-      <p className="mt-3 text-[32px] font-medium tabular-nums leading-none text-ink-black">
+      <p
+        className="mt-3 text-[32px] font-medium tabular-nums leading-none text-ink-black"
+        style={wrapValue ? { overflowWrap: 'anywhere' } : undefined}
+      >
         {value}
       </p>
       <p className="mt-3 text-xs leading-5 text-pebble">{supportingText}</p>
@@ -149,6 +153,7 @@ export function DashboardPage({
                 label="Total Pipeline Value"
                 value={formatInrDecimal(dashboard.totalPipelineValue.value)}
                 supportingText="Unweighted visible open Deals"
+                wrapValue
               />
             )}
 
@@ -156,6 +161,7 @@ export function DashboardPage({
               label="Weighted Pipeline Value"
               value={formatInrDecimal(dashboard.weightedPipelineValue.value)}
               supportingText="Visible open Deals weighted by stage"
+              wrapValue
             />
 
             <MetricCard
