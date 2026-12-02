@@ -1,112 +1,163 @@
-# Sales CRM
+# BUSY Infotech Sales CRM
 
-Sales CRM is a full-stack CRM for organizing Companies, Deals, Sales Rep
-ownership, collaboration, activity, and reporting. I built it with React and
-TypeScript on the frontend and Express and TypeScript on the backend, using
-MongoDB through Mongoose.
+This project is a CRM for tracking Companies, Deals, sales ownership, and work
+shared between Sales Reps. Managers can see the team workspace; Sales Reps see
+records they own or have permission to access.
 
-## Live application
+## Links
 
-- Live frontend: [https://sales-crm-frontend-eight.vercel.app](https://sales-crm-frontend-eight.vercel.app)
-- Backend deployment: hosted on Render. Exact backend URL: `[FILL IN RENDER BACKEND URL]`
+- Repository: [github.com/ER-RIFA/sales_crm](https://github.com/ER-RIFA/sales_crm)
+- Frontend: [sales-crm-frontend-eight.vercel.app](https://sales-crm-frontend-eight.vercel.app)
+- Backend: [sales-crm-v30n.onrender.com](https://sales-crm-v30n.onrender.com)
 
-## Main capabilities
+The live frontend and API are deployed separately. The backend may take longer
+to respond after a period of inactivity. Demo login availability depends on the
+hosted backend being connected to the seeded demo database; see [Demo data](#demo-data).
 
-- Manager and Sales Rep registration, login, JWT authentication, and role-based
-  access.
-- Company creation, listing, details, editing, ownership assignment,
-  collaborator management, soft archive, and restore.
-- Deal creation and editing, server-side search and filtering, pagination,
-  pipeline stages, stage history, notes, ownership reassignment, and deletion
-  according to existing permissions.
-- Separate Company and Deal collaborator permissions for `VIEW` and `EDIT`.
-- Dashboard pipeline, weighted-value totals, stage and owner summaries,
-  monthly outcomes, weekly wins, past-due alerts, and reports.
-- Activity history and authenticated CSV export of visible open Deals.
-- Bulk Deal reassignment and bulk stage advancement with per-Deal results.
+## What it does
 
-## Technology stack
+- Create and manage Companies, assign owners, and archive or restore records.
+- Create Deals linked to Companies, track their values and expected close dates,
+  and move them through the sales pipeline.
+- Share Companies and Deals with Sales Reps using `VIEW` or `EDIT` access.
+- Search, filter, sort, and page through Deals; perform supported bulk actions
+  and export visible open Deals as CSV.
+- Review pipeline totals, stage and owner breakdowns, recent wins and losses,
+  activity history, and overdue Deals.
 
-| Area | Technology |
-|------|------------|
-| Frontend | React, TypeScript, Vite, Tailwind CSS |
-| Backend | Node.js, Express 5, TypeScript |
-| Database | MongoDB Atlas, Mongoose |
-| Validation | Zod |
-| Authentication | JSON Web Tokens, bcryptjs |
-| Backend tests | Node test runner, Supertest, mongodb-memory-server |
+## Technology
 
-## Architecture
+| Part | Technology | Why it is used here |
+|---|---|---|
+| Frontend | React, TypeScript, Vite, Tailwind CSS, React Router | React builds the screens from components; TypeScript checks data shapes; Vite runs and bundles the app. |
+| Backend | Node.js, Express 5, TypeScript | Express handles API requests, and TypeScript keeps request and service code easier to follow. |
+| Database | MongoDB Atlas and Mongoose | MongoDB stores the CRM records; Mongoose models describe those records and provide queries, validation, and indexes. |
+| Validation | Zod | Request data is checked before it reaches service logic. |
+| Authentication | JWT and bcryptjs | Passwords are hashed; login returns a signed token for later API requests. |
 
-The frontend is in `frontend/`; `frontend/src/App.tsx` contains the application
-views and shared UI logic, and `frontend/src/index.css` contains the styles.
-The backend is in `backend/`; routes call controllers, controllers invoke
-services, and services apply authorization and database rules through Mongoose.
-API requests use the `/api` prefix.
+## Project layout
 
-The backend validates request data, checks JWT authentication and current user
-roles, and applies resource visibility rules. Company and Deal collaboration
-are stored independently. Monetary Deal values remain MongoDB `Decimal128`
-values and API strings, avoiding JavaScript floating-point conversion.
+```text
+backend/       Express API, Mongoose models, services, and backend tests
+frontend/      React app, feature screens, and Playwright tests
+docs/          Architecture, schema, plan, decisions, and AI-use notes
+README.md      Setup and project overview
+SUBMISSION.md  Reviewer guide and assignment checklist
+```
 
-## Local setup
+In the backend, routes connect URLs to controllers; controllers validate and
+shape HTTP requests; services apply business rules and call Mongoose models.
+The frontend groups screens by feature under `frontend/src/features/` and keeps
+shared API types and helpers in `frontend/src/api/contracts.ts`.
 
-Requirements: Node.js 22.18 or newer and npm workspaces.
+## Run locally
+
+Use Node.js 22.18 or newer. Install dependencies from the repository root:
 
 ```sh
 npm install
 ```
 
-Create an environment file from your own local values. I have not included or
-published credentials. The backend documentation uses these variable names:
+The backend needs a MongoDB replica-set connection and a JWT secret of at least
+32 characters. Set these backend variables in your local environment:
 
 ```text
-MONGODB_URI=[your MongoDB connection string]
-JWT_SECRET=[your secret of at least 32 characters]
-JWT_EXPIRY=[expiry in seconds, for example 3600]
-MANAGER_NAME=[manager name]
-MANAGER_EMAIL=[manager email]
-MANAGER_PASSWORD=[manager password]
+MONGODB_URI=[MongoDB replica-set URI]
+JWT_SECRET=[secret of at least 32 characters]
+JWT_EXPIRY=[optional: token lifetime in seconds; defaults to 3600]
+PORT=[optional: backend port; defaults to 3001]
 ```
 
-Provision a local Manager if needed:
+Use your own values and do not commit them. The optional Manager seed also
+needs MANAGER_NAME, MANAGER_EMAIL, and MANAGER_PASSWORD; see below.
+
+To provision a local Manager account, configure those three variables locally,
+then run:
 
 ```sh
 npm run seed:manager
 ```
 
-Start the applications in separate terminals:
+Start the backend and frontend in separate terminals from the repository root:
 
 ```sh
 npm run dev:backend
 npm run dev:frontend
 ```
 
-The Vite frontend normally runs at `http://localhost:5173`. The backend
-normally runs at `http://localhost:3001`.
+The backend normally listens on `http://localhost:3001`; Vite normally serves
+the frontend at `http://localhost:5173` and proxies `/api` requests to the
+backend. In development, the frontend uses this Vite proxy and does not need
+VITE_API_BASE_URL. For the separately deployed frontend, set this Vite build
+variable to the backend API base URL, including `/api`:
 
-## Testing
-
-Run the backend test suite:
-
-```sh
-npm run test:backend
+```text
+VITE_API_BASE_URL=[deployed backend API base URL ending in /api]
 ```
 
-The root workspace scripts also provide:
+The frontend code falls back to `/api` if the variable is unset. Since the
+deployed frontend does not proxy that path to Render, configure the variable for
+the production frontend build.
+
+## Login and permissions
+
+Registration creates a Sales Rep account. A Manager account is provisioned
+separately. When a user logs in, the backend checks the password against its
+bcrypt hash and returns a short-lived JWT. The frontend keeps the token in
+`sessionStorage` and sends it as a Bearer token on protected requests. The
+backend verifies the token and checks that the user still exists with the same
+role before allowing the request. Resource services then check ownership and
+collaborator permissions. Logging out removes the token from the browser; there
+is no server-side token revocation endpoint.
+
+## Demo data
+
+The optional demo seeder targets only the separate **`sales_crm_demo_v2`**
+database. It checks that the MongoDB URI names that database and checks the
+connected database name before loading models or writing. The data is added in
+a transaction, and existing records are checked rather than reset. Do not run
+this command against `sales_crm` or `sales_crm_demo`.
+
+To prepare the demo, set `MONGODB_URI` in your own shell to a URI selecting
+`sales_crm_demo_v2`, then run:
+
+```sh
+npm run seed:demo --workspace backend
+```
+
+The script is not run automatically. To sign in, open the frontend's login
+page and use one of the accounts defined by the seed script:
+
+| Role | Email | Password |
+|---|---|---|
+| Manager | manager@crm-demo.com | BusyCRM-Review-Manager-2026! |
+| Sales Rep | rep1@crm-demo.com | BusyCRM-Review-Rep1-2026! |
+| Sales Rep | rep2@crm-demo.com | BusyCRM-Review-Rep2-2026! |
+| Sales Rep | rep3@crm-demo.com | BusyCRM-Review-Rep3-2026! |
+
+These accounts work only if the demo database has been populated and the
+backend being reviewed is configured to use it. The seed script has not been
+run as part of this documentation update.
+
+## Checks
 
 ```sh
 npm run build
 npm run lint
+npm run test:backend
+npm run test:e2e --workspace frontend
 ```
 
-Test results should be reported from the commands that were actually run.
-This README does not claim an independent test pass.
+The backend tests use a local `mongodb-memory-server` instance. Playwright tests
+stub API responses in the browser. When running Vite locally, use your own
+development environment configuration.
 
-## Documentation
+## Further reading
 
-- [Submission overview](SUBMISSION.md)
-- [Project plan](docs/plan.md)
+- [Reviewer guide](SUBMISSION.md)
 - [Architecture](docs/architecture.md)
-- [Data schema](docs/schema.md)
+- [Database schema](docs/schema.md)
+- [Development plan](docs/plan.md)
+- [Technical decisions](docs/decisions.md)
+- [AI assistance](docs/ai-prompts.md)
 - [Design reference](DESIGN.md)

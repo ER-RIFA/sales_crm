@@ -4,7 +4,7 @@ import { DealActivity } from '../models/DealActivity.ts'
 import { User } from '../models/User.ts'
 import type { UserRole } from '../models/User.ts'
 import { addDealVisibilityStages } from './dealVisibility.ts'
-import { getWeightedPipelineTotal } from './weightedPipeline.ts'
+import { getPipelineValueSummary } from './weightedPipeline.ts'
 
 const OPEN_STAGES = ['NEW', 'QUALIFIED', 'PROPOSAL', 'NEGOTIATION'] as const
 const WEEK_MILLISECONDS = 7 * 24 * 60 * 60 * 1000
@@ -53,6 +53,7 @@ export interface DashboardResponse {
       count: number
     }>
   }
+  totalPipelineValue: { value: string }
   weightedPipelineValue: { value: string }
   dealsWonThisMonth: number
   dealsLostThisMonth: number
@@ -263,9 +264,9 @@ export async function getDashboard(
     },
   })
 
-  const [aggregationResults, weightedPipelineValue] = await Promise.all([
+  const [aggregationResults, pipelineValues] = await Promise.all([
     Deal.aggregate<DashboardAggregationResult>(pipeline).allowDiskUse(true).exec(),
-    getWeightedPipelineTotal(auth),
+    getPipelineValueSummary(auth),
   ])
   const [result] = aggregationResults
   const stageCounts = new Map(
@@ -293,7 +294,8 @@ export async function getDashboard(
         count: owner.count,
       })),
     },
-    weightedPipelineValue: { value: weightedPipelineValue },
+    totalPipelineValue: { value: pipelineValues.totalPipelineValue },
+    weightedPipelineValue: { value: pipelineValues.weightedPipelineValue },
     dealsWonThisMonth: monthlyCounts.get('WON') ?? 0,
     dealsLostThisMonth: monthlyCounts.get('LOST') ?? 0,
     dealsWonPerWeek: Array.from({ length: WEEKS_TO_REPORT }, (_, weekIndex) => {

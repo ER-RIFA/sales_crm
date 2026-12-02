@@ -97,42 +97,64 @@ export function calculateWeightedDealValue(value: string, stage: unknown): strin
   return formatExactDecimal(weightedParts(value, stage))
 }
 
-export class ExactWeightedTotal {
+class ExactDecimalTotal {
   private coefficient = 0n
   private scale = 0n
   private hasValues = false
 
-  add(value: string, stage: unknown): void {
-    const weighted = weightedParts(value, stage)
+  addExact(value: ExactDecimal): void {
     if (!this.hasValues) {
-      this.coefficient = weighted.coefficient
-      this.scale = weighted.scale
+      this.coefficient = value.coefficient
+      this.scale = value.scale
       this.hasValues = true
       return
     }
 
-    if (weighted.scale > this.scale) {
+    if (value.scale > this.scale) {
       this.coefficient =
-        this.coefficient * 10n ** (weighted.scale - this.scale) + weighted.coefficient
-      this.scale = weighted.scale
+        this.coefficient * 10n ** (value.scale - this.scale) + value.coefficient
+      this.scale = value.scale
       return
     }
 
     this.coefficient +=
-      weighted.coefficient * 10n ** (this.scale - weighted.scale)
+      value.coefficient * 10n ** (this.scale - value.scale)
   }
 
-  toString(): string {
-    return this.hasValues
-      ? formatExactDecimal({ coefficient: this.coefficient, scale: this.scale })
-      : '0'
+  toString(minimumScale = 0): string {
+    if (!this.hasValues) {
+      return '0'
+    }
+
+    const requestedScale = BigInt(minimumScale)
+    const scale = this.scale < requestedScale ? requestedScale : this.scale
+    const coefficient =
+      this.coefficient * 10n ** (scale - this.scale)
+    return formatExactDecimal({ coefficient, scale })
   }
 }
 
-export async function getWeightedPipelineTotal(auth: {
+export class ExactWeightedTotal {
+  private readonly accumulator = new ExactDecimalTotal()
+
+  add(value: string, stage: unknown): void {
+    this.accumulator.addExact(weightedParts(value, stage))
+  }
+
+  toString(): string {
+    return this.accumulator.toString()
+  }
+}
+
+export interface PipelineValueSummary {
+  totalPipelineValue: string
+  weightedPipelineValue: string
+}
+
+export async function getPipelineValueSummary(auth: {
   userId: string
   role: UserRole
-}): Promise<string> {
+}): Promise<PipelineValueSummary> {
   const pipeline: PipelineStage[] = []
   addDealVisibilityStages(pipeline, auth)
   pipeline.push(
@@ -143,13 +165,27 @@ export async function getWeightedPipelineTotal(auth: {
   const cursor = Deal.aggregate<WeightedDealRow>(pipeline)
     .allowDiskUse(true)
     .cursor({ batchSize: 100 })
-  const total = new ExactWeightedTotal()
+  const unweightedTotal = new ExactDecimalTotal()
+  const weightedTotal = new ExactWeightedTotal()
   try {
     for await (const deal of cursor) {
-      total.add(deal.value.toString(), deal.stage)
+      const value = deal.value.toString()
+      unweightedTotal.addExact(parseExactDecimal(value))
+      weightedTotal.add(value, deal.stage)
     }
   } finally {
     await cursor.close()
   }
-  return total.toString()
+  return {
+    totalPipelineValue: unweightedTotal.toString(4),
+    weightedPipelineValue: weightedTotal.toString(),
+  }
+}
+
+export async function getWeightedPipelineTotal(auth: {
+  userId: string
+  role: UserRole
+}): Promise<string> {
+  const summary = await getPipelineValueSummary(auth)
+  return summary.weightedPipelineValue
 }

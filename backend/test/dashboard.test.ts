@@ -283,6 +283,7 @@ test('dashboard visibility includes Managers, owners, and VIEW/EDIT Deal collabo
 
   assert.equal(managerDashboard.status, 200)
   assert.equal(managerDashboard.body.openDeals.count, 4)
+  assert.equal(managerDashboard.body.totalPipelineValue.value, '40.0000')
   assert.equal(managerDashboard.body.weightedPipelineValue.value, '4.0000')
   assert.equal(managerDashboard.body.dealsWonThisMonth, 4)
   assert.deepEqual(
@@ -292,6 +293,7 @@ test('dashboard visibility includes Managers, owners, and VIEW/EDIT Deal collabo
     [owner._id.toString(), dealOwner._id.toString()].sort(),
   )
   assert.equal(ownerDashboard.body.openDeals.count, 1)
+  assert.equal(ownerDashboard.body.totalPipelineValue.value, '10.0000')
   assert.equal(ownerDashboard.body.weightedPipelineValue.value, '1.0000')
   assert.equal(ownerDashboard.body.dealsWonThisMonth, 1)
   assert.deepEqual(ownerDashboard.body.openDeals.byOwner.map((row: { ownerSalesRepId: string }) => row.ownerSalesRepId), [
@@ -304,6 +306,7 @@ test('dashboard visibility includes Managers, owners, and VIEW/EDIT Deal collabo
   assert.equal(editDashboard.body.weightedPipelineValue.value, '1.0000')
   assert.equal(editDashboard.body.dealsWonThisMonth, 1)
   assert.equal(companyOnlyDashboard.body.openDeals.count, 0)
+  assert.equal(companyOnlyDashboard.body.totalPipelineValue.value, '0')
   assert.equal(companyOnlyDashboard.body.weightedPipelineValue.value, '0')
   assert.equal(companyOnlyDashboard.body.dealsWonThisMonth, 0)
   assert.equal(unrelatedDashboard.body.openDeals.count, 0)
@@ -629,6 +632,7 @@ test('weighted pipeline is a decimal string and owner response fields are allowl
   assert.equal(response.status, 200)
   assert.equal(response.body.timezone, 'UTC')
   assert.equal(typeof response.body.generatedAt, 'string')
+  assert.deepEqual(response.body.totalPipelineValue, { value: '10.0000' })
   assert.deepEqual(response.body.weightedPipelineValue, { value: '1.0000' })
   assert.ok(!JSON.stringify(response.body).includes('passwordHash'))
   assert.ok(!JSON.stringify(response.body).includes('email'))

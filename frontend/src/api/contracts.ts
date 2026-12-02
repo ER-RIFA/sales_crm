@@ -252,6 +252,7 @@ export interface DashboardResponse {
       count: number
     }>
   }
+  totalPipelineValue?: { value: string }
   weightedPipelineValue: { value: string }
   dealsWonThisMonth: number
   dealsLostThisMonth: number
@@ -793,6 +794,7 @@ export function isDashboardResponse(value: unknown): value is DashboardResponse 
   const byStage = openDeals.byStage
   const byOwner = openDeals.byOwner
   const dealsWonPerWeek = value.dealsWonPerWeek
+  const totalPipelineValue = value.totalPipelineValue
   const weightedPipelineValue = value.weightedPipelineValue
   return (
     typeof value.generatedAt === 'string' &&
@@ -814,7 +816,7 @@ export function isDashboardResponse(value: unknown): value is DashboardResponse 
         isCount(row.count),
     ) &&
     isRecord(weightedPipelineValue) &&
-    isDecimalString(weightedPipelineValue.value) &&
+    (totalPipelineValue === undefined || (isRecord(totalPipelineValue) && isDecimalString(totalPipelineValue.value))) && isDecimalString(weightedPipelineValue.value) &&
     isCount(value.dealsWonThisMonth) &&
     isCount(value.dealsLostThisMonth) &&
     isUnknownArray(dealsWonPerWeek) &&

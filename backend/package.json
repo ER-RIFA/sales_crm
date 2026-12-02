@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "seed:manager": "node --env-file-if-exists=.env src/seed-manager.ts",
+    "seed:demo": "node src/seed-demo.ts",
     "test": "node --test test/auth.test.ts test/deal.test.ts test/collaborator.test.ts test/dashboard.test.ts test/alerts.test.ts test/security.test.ts test/validation.test.ts"
   },
   "dependencies": {

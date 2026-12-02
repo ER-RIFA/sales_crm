@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { ApiError, isCompaniesResponse, isCompanyResponse, isSalesRepOptionsResponse, getSafeExternalUrl, isValidCompanyWebsite, formatCompanyDate, requestJson, getNetworkErrorMessage } from '../../api/contracts'
-import type { SafeUser, CompanyRecord, SalesRepOption, CompanyCreationField, CompanyCreationFieldErrors, CompanyEditField, CompanyEditFieldErrors } from '../../api/contracts'
+import { ApiError, isCompaniesResponse, isCompanyResponse, isDealsResponse, isSalesRepOptionsResponse, getSafeExternalUrl, isValidCompanyWebsite, formatCompanyDate, formatInrDecimal, requestJson, getNetworkErrorMessage } from '../../api/contracts'
+import type { SafeUser, CompanyRecord, SafeDealListItem, SalesRepOption, CompanyCreationField, CompanyCreationFieldErrors, CompanyEditField, CompanyEditFieldErrors } from '../../api/contracts'
 
 function CompanyProperties({
   company,
@@ -88,6 +88,11 @@ type CompanyDetailState =
   | { companyId: string; status: 'loaded'; company: CompanyRecord }
   | { companyId: string; status: 'error'; message: string }
 
+type CompanyDealsState =
+  | { companyId: string; status: 'loading' }
+  | { companyId: string; status: 'loaded'; deals: SafeDealListItem[]; total: number }
+  | { companyId: string; status: 'error'; message: string }
+
 type CompanyArchiveAction = 'archive' | 'restore'
 
 interface CompaniesModuleProps {
@@ -115,6 +120,8 @@ export function CompaniesModule({
   const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(null)
   const [companyDetail, setCompanyDetail] = useState<CompanyDetailState | null>(null)
   const [detailRetry, setDetailRetry] = useState(0)
+  const [companyDeals, setCompanyDeals] = useState<CompanyDealsState | null>(null)
+  const [companyDealsRetry, setCompanyDealsRetry] = useState(0)
   const [companyEditOpen, setCompanyEditOpen] = useState(false)
   const [companyEditName, setCompanyEditName] = useState('')
   const [companyEditIndustry, setCompanyEditIndustry] = useState('')
@@ -414,6 +421,76 @@ export function CompaniesModule({
     }
 
     const companyId = selectedCompanyId
+    let active = true
+    const controller = new AbortController()
+
+    if (!sessionToken) {
+      return () => {
+        active = false
+        controller.abort()
+      }
+    }
+
+    void (async () => {
+      try {
+        const query = new URLSearchParams({
+          companyId,
+          page: '1',
+          pageSize: '100',
+          sortBy: 'updatedAt',
+          sortOrder: 'desc',
+        })
+        const payload = await requestJson(`/deals?${query}`, {
+          token: sessionToken,
+          signal: controller.signal,
+        })
+        if (
+          !isDealsResponse(payload) ||
+          payload.deals.some(
+            (deal) => deal.companyId.toLowerCase() !== companyId.toLowerCase(),
+          )
+        ) {
+          throw new Error('The server returned an unexpected Company deals response.')
+        }
+        if (active && !controller.signal.aborted) {
+          setCompanyDeals({
+            companyId,
+            status: 'loaded',
+            deals: payload.deals,
+            total: payload.pagination.total,
+          })
+        }
+      } catch (error) {
+        if (!active || controller.signal.aborted) {
+          return
+        }
+        if (error instanceof ApiError && error.status === 401) {
+          onSessionExpired()
+          return
+        }
+        setCompanyDeals({
+          companyId,
+          status: 'error',
+          message: getNetworkErrorMessage(
+            error,
+            'Unable to load Company deals. Check your connection and try again.',
+          ),
+        })
+      }
+    })()
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [sessionToken, selectedCompanyId, companyDealsRetry, onSessionExpired])
+
+  useEffect(() => {
+    if (!selectedCompanyId) {
+      return
+    }
+
+    const companyId = selectedCompanyId
     const refreshCompanyOnFocus = () => {
       if (
         companyEditOpen ||
@@ -425,6 +502,8 @@ export function CompaniesModule({
       }
       setCompanyDetail({ companyId, status: 'loading' })
       setDetailRetry((attempt) => attempt + 1)
+      setCompanyDeals({ companyId, status: 'loading' })
+      setCompanyDealsRetry((attempt) => attempt + 1)
       setListRetry((attempt) => attempt + 1)
     }
 
@@ -1356,6 +1435,92 @@ export function CompaniesModule({
                 salesRepDirectory={salesRepOptions}
               />
             </div>
+
+            <section
+              aria-labelledby="company-deals-heading"
+              className="mt-7 border-t border-slate-100 pt-6"
+            >
+              <div className="mb-4">
+                <h2
+                  className="text-lg font-semibold text-slate-900"
+                  id="company-deals-heading"
+                >
+                  Deals for this Company
+                </h2>
+                <p className="mt-1 text-sm text-slate-600">
+                  Showing deals available to your account.
+                </p>
+              </div>
+              {selectedCompanyId && !sessionToken && (
+                <p className="text-sm text-rose-700" role="alert">
+                  Your session is unavailable. Sign in again to continue.
+                </p>
+              )}
+              {selectedCompanyId &&
+                sessionToken &&
+                (companyDeals?.companyId !== selectedCompanyId ||
+                  companyDeals.status === 'loading') && (
+                  <p aria-live="polite" className="text-sm text-slate-600" role="status">
+                    Loading Company deals…
+                  </p>
+                )}
+              {sessionToken &&
+                companyDeals?.companyId === selectedCompanyId &&
+                companyDeals.status === 'error' && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+                    role="alert"
+                  >
+                    <span>{companyDeals.message}</span>
+                    <button
+                      className="rounded-md px-3 py-1.5 font-semibold underline underline-offset-2 hover:text-rose-700 focus:outline-none focus:ring-4 focus:ring-rose-200"
+                      onClick={() => {
+                        setCompanyDeals({ companyId: selectedCompanyId, status: 'loading' })
+                        setCompanyDealsRetry((attempt) => attempt + 1)
+                      }}
+                      type="button"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+              {sessionToken &&
+                companyDeals?.companyId === selectedCompanyId &&
+                companyDeals.status === 'loaded' &&
+                (companyDeals.deals.length === 0 ? (
+                  <p className="rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-600" role="status">
+                    No accessible deals are linked to this Company.
+                  </p>
+                ) : (
+                  <>
+                    <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200">
+                      {companyDeals.deals.map((deal) => (
+                        <li
+                          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                          key={deal.id}
+                        >
+                          <div className="min-w-0">
+                            <p className="break-words text-sm font-semibold text-slate-900">
+                              {deal.title}
+                            </p>
+                            <p className="mt-1 text-xs text-slate-600">
+                              {deal.stage} · Expected close {formatCompanyDate(deal.expectedCloseDate)}
+                            </p>
+                          </div>
+                          <p className="shrink-0 text-sm font-semibold tabular-nums text-slate-800">
+                            {formatInrDecimal(deal.value)}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                    {companyDeals.total > companyDeals.deals.length && (
+                      <p className="mt-3 text-xs text-slate-500">
+                        Showing {companyDeals.deals.length} of {companyDeals.total} accessible deals.
+                      </p>
+                    )}
+                  </>
+                ))}
+            </section>
           </article>
         )}
 

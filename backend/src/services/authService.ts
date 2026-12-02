@@ -4,6 +4,9 @@ import { env } from '../config/env.ts'
 import { HttpError } from '../errors/HttpError.ts'
 import { User, type UserDocument, type UserRole } from '../models/User.ts'
 import type { LoginInput, RegisterInput } from '../validators/authValidators.ts'
+import { hashPassword } from './password.ts'
+
+export { hashPassword }
 
 export interface SafeUser {
   id: string
@@ -12,10 +15,6 @@ export interface SafeUser {
   role: UserRole
   createdAt: Date
   updatedAt: Date
-}
-
-export async function hashPassword(password: string): Promise<string> {
-  return bcrypt.hash(password, 12)
 }
 
 function toSafeUser(user: UserDocument): SafeUser {

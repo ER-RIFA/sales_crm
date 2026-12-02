@@ -28,6 +28,31 @@ const salesRep: TestUser = {
   updatedAt: '2026-01-01T00:00:00.000Z',
 }
 
+const companyId = '507f1f77bcf86cd799439015'
+const company = {
+  id: companyId,
+  name: 'Acme Research',
+  industry: 'Technology',
+  website: 'https://acme.example',
+  ownerSalesRepId: salesRep.id,
+  archivedAt: null,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+}
+const associatedDeal = {
+  id: '507f1f77bcf86cd799439016',
+  title: 'Research platform expansion',
+  value: '12500.0000',
+  expectedCloseDate: '2026-03-15T00:00:00.000Z',
+  ownerSalesRepId: salesRep.id,
+  companyId,
+  stage: 'NEGOTIATION',
+  stageBeforeClosure: null,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+  companyName: company.name,
+}
+
 const dashboard = {
   generatedAt: '2026-01-01T00:00:00.000Z',
   timezone: 'UTC',
@@ -41,6 +66,7 @@ const dashboard = {
     ],
     byOwner: [],
   },
+  totalPipelineValue: { value: '0' },
   weightedPipelineValue: { value: '0' },
   dealsWonThisMonth: 0,
   dealsLostThisMonth: 0,
@@ -69,7 +95,12 @@ const salesRepDashboard = {
       },
     ],
   },
+  totalPipelineValue: { value: '3201.0000' },
   weightedPipelineValue: { value: '800.2500' },
+  dealsWonPerWeek: dashboard.dealsWonPerWeek.map((week, index) => ({
+    ...week,
+    count: index === 2 ? 2 : index === 4 ? 1 : 0,
+  })),
 }
 
 const alerts = {
@@ -166,6 +197,15 @@ test('Manager can log in and access the dashboard', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Open Deals by Stage' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Open Deals by Owner' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Deals Won per Week' })).toBeVisible()
+  const weeklyWinsEmptyState = page.getByRole('status', {
+    name: 'No deals won in the last eight weeks',
+  })
+  await expect(weeklyWinsEmptyState.getByText('No deals won yet')).toBeVisible()
+  await expect(
+    weeklyWinsEmptyState.getByRole('list', { name: 'Eight weekly periods' }).getByRole('listitem'),
+  ).toHaveCount(8)
+  await expect(page.getByRole('list', { name: 'Deals won per week' })).toHaveCount(0)
+  await expect(page.getByText('Total Pipeline Value')).toBeVisible()
   await expect(page.getByText('Weighted Pipeline Value')).toBeVisible()
   await expect(page.getByText('Deals Won This Month')).toBeVisible()
   await expect(page.getByText('Deals Lost This Month')).toBeVisible()
@@ -196,6 +236,7 @@ test('Sales Rep can log in and access the dashboard', async ({ page }) => {
     page.getByRole('heading', { name: 'Accessible deals by owner' }),
   ).toBeVisible()
   await expect(page.getByText('Accessible Open Deals')).toBeVisible()
+  await expect(page.getByRole('list', { name: 'Deals won per week' }).getByRole('listitem')).toHaveCount(8)
   await expect(page.getByText('Owned by you')).toBeVisible()
   await expect(page.getByText('Shared by Another Sales Rep')).toBeVisible()
   await expect(page.locator('[aria-label="QUALIFIED: 0 Deals"] > div')).toHaveCSS(
@@ -206,6 +247,62 @@ test('Sales Rep can log in and access the dashboard', async ({ page }) => {
     'background-color',
     'rgb(246, 246, 246)',
   )
+})
+
+test('Company details show deals accessible to the signed-in user', async ({ page }) => {
+  await mockAuthenticatedSession(page, manager)
+  await page.route('**/api/auth/me', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ user: manager }),
+    })
+  })
+  await page.route('**/api/users/sales-reps', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ users: [] }),
+    })
+  })
+  await page.route('**/api/companies**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    const body = path.endsWith('/collaborators')
+      ? { collaborators: [] }
+      : path.endsWith('/collaborator-options')
+        ? { users: [] }
+        : path.endsWith(companyId)
+          ? { company }
+          : { companies: [company] }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(body),
+    })
+  })
+  await page.route('**/api/deals**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        deals: [associatedDeal],
+        pagination: { page: 1, pageSize: 100, total: 1, totalPages: 1 },
+      }),
+    })
+  })
+
+  await page.goto('/login')
+  await page.getByLabel('Email').fill(manager.email)
+  await page.getByLabel('Password').fill('test-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page).toHaveURL('/')
+  await page.goto(`/companies/${companyId}`)
+
+  await expect(page.getByRole('heading', { name: company.name, level: 1 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Deals for this Company' })).toBeVisible()
+  await expect(page.getByText(associatedDeal.title)).toBeVisible()
+  await expect(page.getByText(/NEGOTIATION/)).toBeVisible()
+  await expect(page.getByText('₹12,500.0000')).toBeVisible()
 })
 
 test('Sales Rep dashboard shows overdue deal details and opens the deal', async ({ page }) => {

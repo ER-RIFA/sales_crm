@@ -129,7 +129,11 @@ export function DashboardPage({
 
       {dashboard && (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div
+            className={`grid gap-4 sm:grid-cols-2 ${
+              dashboard.totalPipelineValue ? 'xl:grid-cols-5' : 'xl:grid-cols-4'
+            }`}
+          >
             <MetricCard
               label={isSalesRep ? 'Accessible Open Deals' : 'Open Deals'}
               value={dashboard.openDeals.count.toLocaleString()}
@@ -139,6 +143,14 @@ export function DashboardPage({
                   : 'Currently in your pipeline'
               }
             />
+
+            {dashboard.totalPipelineValue && (
+              <MetricCard
+                label="Total Pipeline Value"
+                value={formatInrDecimal(dashboard.totalPipelineValue.value)}
+                supportingText="Unweighted visible open Deals"
+              />
+            )}
 
             <MetricCard
               label="Weighted Pipeline Value"
@@ -262,42 +274,67 @@ export function DashboardPage({
               </p>
             </div>
 
-            <div
-              aria-label="Deals won per week"
-              className="grid grid-cols-4 gap-3 sm:grid-cols-8 sm:gap-4"
-              role="list"
-            >
-              {dashboard.dealsWonPerWeek.map((week) => {
-                const barHeight =
-                  maxWeeklyCount === 0 ? 0 : (week.count / maxWeeklyCount) * 100
-
-                return (
-                  <div
-                    aria-label={`${week.weekStart}: ${week.count} Deals won`}
-                    className="flex min-w-0 flex-col items-center"
-                    key={week.weekStart}
-                    role="listitem"
-                  >
-                    <span className="mb-2 text-xs font-semibold tabular-nums text-slate-700">
-                      {week.count}
-                    </span>
-
-                    <div className="flex h-36 w-full items-end justify-center rounded-lg bg-slate-50 px-2">
-                      <div
-                        className={`w-full max-w-10 rounded-t-md ${
-                          week.count === 0 ? 'bg-blue-100' : 'bg-blue-600'
-                        }`}
-                        style={{ height: `${barHeight}%` }}
-                      />
-                    </div>
-
-                    <span className="mt-2 text-center text-[11px] leading-4 text-slate-500 sm:text-xs">
+            {maxWeeklyCount === 0 ? (
+              <div
+                aria-label="No deals won in the last eight weeks"
+                className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center"
+                role="status"
+              >
+                <p className="text-sm font-semibold text-slate-800">No deals won yet</p>
+                <p className="mx-auto mt-1 max-w-md text-sm leading-6 text-slate-500">
+                  Weekly wins will appear here once deals are closed successfully.
+                </p>
+                <ul
+                  aria-label="Eight weekly periods"
+                  className="mx-auto mt-5 grid max-w-4xl grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8"
+                >
+                  {dashboard.dealsWonPerWeek.map((week) => (
+                    <li
+                      className="rounded-md border border-slate-200 bg-white px-2 py-2 text-xs tabular-nums text-slate-500"
+                      key={week.weekStart}
+                    >
                       {week.weekStart}
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <div
+                aria-label="Deals won per week"
+                className="grid grid-cols-4 gap-3 sm:grid-cols-8 sm:gap-4"
+                role="list"
+              >
+                {dashboard.dealsWonPerWeek.map((week) => {
+                  const barHeight = (week.count / maxWeeklyCount) * 100
+
+                  return (
+                    <div
+                      aria-label={`${week.weekStart}: ${week.count} Deals won`}
+                      className="flex min-w-0 flex-col items-center"
+                      key={week.weekStart}
+                      role="listitem"
+                    >
+                      <span className="mb-2 text-xs font-semibold tabular-nums text-slate-700">
+                        {week.count}
+                      </span>
+
+                      <div className="flex h-36 w-full items-end justify-center rounded-lg bg-slate-50 px-2">
+                        <div
+                          className={`w-full max-w-10 rounded-t-md ${
+                            week.count === 0 ? 'bg-blue-100' : 'bg-blue-600'
+                          }`}
+                          style={{ height: `${barHeight}%` }}
+                        />
+                      </div>
+
+                      <span className="mt-2 text-center text-[11px] leading-4 text-slate-500 sm:text-xs">
+                        {week.weekStart}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
           </section>
         </>
       )}
