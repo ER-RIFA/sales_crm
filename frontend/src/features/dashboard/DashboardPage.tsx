@@ -7,6 +7,13 @@ import type {
   SafeUser,
 } from '../../api/contracts'
 import { PastDueAlertList } from '../alerts/PastDueAlertList'
+import {
+  OwnerDonutChart,
+  RadialScore,
+  StageBarChart,
+  WeeklyWinsAreaChart,
+} from './DashboardCharts'
+import { formatCompactInr } from './chartFormat'
 
 interface DashboardPageProps {
   dashboard: DashboardResponse | null
@@ -30,19 +37,90 @@ interface MetricCardProps {
   value: string
   supportingText: string
   wrapValue?: boolean
+  meter?: { percent: number; caption: string; lead?: string; tone?: 'sage' | 'pebble' | 'soft' }
+  segments?: Array<{ key: string; label: string; count: number }>
 }
 
-function MetricCard({ label, value, supportingText, wrapValue = false }: MetricCardProps) {
+const SEGMENT_COLORS = ['bg-sage', 'bg-sage/75', 'bg-sage/50', 'bg-sage/30']
+
+// Currency values keep their exact decimals; a zero fraction such as .0000 is
+// dropped from the display, and a non-zero fraction is shown smaller.
+function MetricValue({ value }: { value: string }) {
+  const match = /^(.*?)(\.\d+)?$/.exec(value)
+  const whole = match?.[1] ?? value
+  const fraction = match?.[2] ?? ''
+  const showFraction = /[1-9]/.test(fraction)
+
   return (
-    <article className="min-w-0 rounded-xl border border-hairline bg-paper-white p-5 shadow-sm">
+    <>
+      {whole}
+      {showFraction && <span className="text-[0.6em] text-pebble">{fraction}</span>}
+    </>
+  )
+}
+
+function MetricCard({
+  label,
+  value,
+  supportingText,
+  wrapValue = false,
+  meter,
+  segments,
+}: MetricCardProps) {
+  const segmentTotal = segments?.reduce((sum, segment) => sum + segment.count, 0) ?? 0
+
+  return (
+    <article className="flex min-w-0 flex-col rounded-xl border border-hairline bg-paper-white p-5 shadow-sm">
       <p className="text-sm text-graphite">{label}</p>
       <p
-        className="mt-3 text-[32px] font-medium tabular-nums leading-none text-ink-black"
+        className="mt-3 text-[28px] font-medium tabular-nums leading-tight tracking-tight text-ink-black"
         style={wrapValue ? { overflowWrap: 'anywhere' } : undefined}
+        title={wrapValue ? value : undefined}
       >
-        {value}
+        {wrapValue ? <MetricValue value={value} /> : value}
       </p>
-      <p className="mt-3 text-xs leading-5 text-pebble">{supportingText}</p>
+
+      {meter && (
+        <div className="mt-4">
+          <div
+            aria-hidden="true"
+            className="h-1.5 overflow-hidden rounded-full bg-fog"
+          >
+            <div
+              className={`h-full rounded-full ${
+                meter.tone === 'pebble' ? 'bg-pebble' : meter.tone === 'soft' ? 'bg-sage/40' : 'bg-sage'
+              }`}
+              style={{ width: `${Math.max(0, Math.min(100, meter.percent))}%` }}
+            />
+          </div>
+          <div className="mt-2 text-xs tabular-nums text-graphite">
+            <span className="font-medium text-ink-black">
+              {meter.lead ?? `${Math.round(meter.percent)}%`}
+            </span>{' '}
+            {meter.caption}
+          </div>
+        </div>
+      )}
+
+      {segments && segmentTotal > 0 && (
+        <div className="mt-4">
+          <div aria-hidden="true" className="flex h-1.5 gap-0.5 overflow-hidden rounded-full">
+            {segments.map((segment, index) =>
+              segment.count > 0 ? (
+                <div
+                  className={SEGMENT_COLORS[index % SEGMENT_COLORS.length]}
+                  key={segment.key}
+                  style={{ flexGrow: segment.count }}
+                  title={`${segment.label}: ${segment.count}`}
+                />
+              ) : null,
+            )}
+          </div>
+          <div className="mt-2 text-xs text-graphite">Split across {segments.length} stages</div>
+        </div>
+      )}
+
+      <p className="mt-auto pt-4 text-xs leading-5 text-pebble">{supportingText}</p>
     </article>
   )
 }
@@ -70,9 +148,33 @@ export function DashboardPage({
     count: dashboard?.openDeals.byStage.find((row) => row.stage === stage)?.count ?? 0,
   }))
 
-  const maxStageCount = Math.max(1, ...stageCounts.map((row) => row.count))
   const weeklyCounts = dashboard?.dealsWonPerWeek.map((row) => row.count) ?? []
   const maxWeeklyCount = Math.max(0, ...weeklyCounts)
+
+  const ownerRows = (dashboard?.openDeals.byOwner ?? []).map((owner, index) => ({
+    key: owner.ownerSalesRepId ?? `unassigned-${index}`,
+    count: owner.count,
+    label:
+      owner.ownerSalesRepId === null
+        ? 'Unassigned'
+        : isSalesRep && owner.ownerSalesRepId === user.id
+          ? 'Owned by you'
+          : isSalesRep
+            ? `Shared by ${owner.ownerName ?? 'unavailable owner'}`
+            : owner.ownerName ?? 'Unavailable',
+  }))
+  const ownerTotal = ownerRows.reduce((sum, row) => sum + row.count, 0)
+
+  const closedThisMonth = dashboard
+    ? dashboard.dealsWonThisMonth + dashboard.dealsLostThisMonth
+    : 0
+  const winRate = dashboard && closedThisMonth > 0
+    ? (dashboard.dealsWonThisMonth / closedThisMonth) * 100
+    : 0
+  const totalPipelineAmount = Number(dashboard?.totalPipelineValue?.value ?? 0)
+  const weightedPipelineAmount = Number(dashboard?.weightedPipelineValue.value ?? 0)
+  const pipelineConfidence =
+    totalPipelineAmount > 0 ? (weightedPipelineAmount / totalPipelineAmount) * 100 : 0
 
   const hasNoActivity =
     dashboard !== null &&
@@ -141,6 +243,7 @@ export function DashboardPage({
             <MetricCard
               label={isSalesRep ? 'Accessible Open Deals' : 'Open Deals'}
               value={dashboard.openDeals.count.toLocaleString()}
+              segments={stageCounts.map(({ stage, count }) => ({ key: stage, label: stage, count }))}
               supportingText={
                 isSalesRep
                   ? 'Deals you own or collaborate on'
@@ -153,6 +256,18 @@ export function DashboardPage({
                 label="Total Pipeline Value"
                 value={formatInrDecimal(dashboard.totalPipelineValue.value)}
                 supportingText="Unweighted visible open Deals"
+                meter={
+                  dashboard.openDeals.count > 0
+                    ? {
+                        percent: 100,
+                        lead: formatCompactInr(
+                          String(totalPipelineAmount / dashboard.openDeals.count),
+                        ),
+                        caption: 'avg. per open Deal',
+                        tone: 'soft',
+                      }
+                    : undefined
+                }
                 wrapValue
               />
             )}
@@ -161,6 +276,11 @@ export function DashboardPage({
               label="Weighted Pipeline Value"
               value={formatInrDecimal(dashboard.weightedPipelineValue.value)}
               supportingText="Visible open Deals weighted by stage"
+              meter={
+                totalPipelineAmount > 0
+                  ? { percent: pipelineConfidence, caption: 'of total value' }
+                  : undefined
+              }
               wrapValue
             />
 
@@ -168,12 +288,20 @@ export function DashboardPage({
               label="Deals Won This Month"
               value={dashboard.dealsWonThisMonth.toLocaleString()}
               supportingText="UTC calendar month"
+              meter={
+                closedThisMonth > 0 ? { percent: winRate, caption: 'win rate' } : undefined
+              }
             />
 
             <MetricCard
               label="Deals Lost This Month"
               value={dashboard.dealsLostThisMonth.toLocaleString()}
               supportingText="UTC calendar month"
+              meter={
+                closedThisMonth > 0
+                  ? { percent: 100 - winRate, caption: 'of closed Deals', tone: 'pebble' }
+                  : undefined
+              }
             />
           </div>
 
@@ -194,29 +322,15 @@ export function DashboardPage({
                 </p>
               </div>
 
-              <div className="space-y-5">
-                {stageCounts.map(({ stage, count }) => (
-                  <div key={stage}>
-                    <div className="mb-2 flex items-center justify-between text-sm">
-                      <span className="font-medium text-slate-700">{stage}</span>
-                      <span className="tabular-nums text-slate-600">{count}</span>
-                    </div>
+              <StageBarChart data={stageCounts} total={dashboard.openDeals.count} />
 
-                    <div
-                      aria-label={`${stage}: ${count} Deals`}
-                      className={`h-2.5 overflow-hidden rounded-full ${
-                        isSalesRep ? 'bg-fog' : 'bg-slate-100'
-                      }`}
-                      role="img"
-                    >
-                      <div
-                        className="h-full rounded-full bg-blue-600"
-                        style={{ width: `${(count / maxStageCount) * 100}%` }}
-                      />
-                    </div>
-                  </div>
+              <ul aria-label="Open Deals by stage" className="sr-only">
+                {stageCounts.map(({ stage, count }) => (
+                  <li aria-label={`${stage}: ${count} Deals`} key={stage}>
+                    {stage}: {count}
+                  </li>
                 ))}
-              </div>
+              </ul>
             </section>
 
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
@@ -236,36 +350,7 @@ export function DashboardPage({
                   No owner totals to display.
                 </p>
               ) : (
-                <ul className="divide-y divide-slate-100">
-                  {dashboard.openDeals.byOwner.map((owner, index) => {
-                    const ownerLabel =
-                      owner.ownerSalesRepId === null
-                        ? 'Unassigned'
-                        : isSalesRep && owner.ownerSalesRepId === user.id
-                          ? 'Owned by you'
-                          : isSalesRep
-                            ? `Shared by ${owner.ownerName ?? 'unavailable owner'}`
-                            : owner.ownerName ?? 'Unavailable'
-
-                    return (
-                      <li
-                        className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0"
-                        key={owner.ownerSalesRepId ?? `unassigned-${index}`}
-                      >
-                        <span className="truncate text-sm font-medium text-slate-700">
-                          {ownerLabel}
-                        </span>
-                        <span
-                          className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums text-slate-700 ${
-                            isSalesRep ? 'bg-fog' : 'bg-slate-100'
-                          }`}
-                        >
-                          {owner.count}
-                        </span>
-                      </li>
-                    )
-                  })}
-                </ul>
+                <OwnerDonutChart data={ownerRows} total={ownerTotal} />
               )}
             </section>
           </div>
@@ -305,43 +390,127 @@ export function DashboardPage({
                 </ul>
               </div>
             ) : (
-              <div
-                aria-label="Deals won per week"
-                className="grid grid-cols-4 gap-3 sm:grid-cols-8 sm:gap-4"
-                role="list"
-              >
-                {dashboard.dealsWonPerWeek.map((week) => {
-                  const barHeight = (week.count / maxWeeklyCount) * 100
-
-                  return (
-                    <div
-                      aria-label={`${week.weekStart}: ${week.count} Deals won`}
-                      className="flex min-w-0 flex-col items-center"
-                      key={week.weekStart}
-                      role="listitem"
-                    >
-                      <span className="mb-2 text-xs font-semibold tabular-nums text-slate-700">
-                        {week.count}
-                      </span>
-
-                      <div className="flex h-36 w-full items-end justify-center rounded-lg bg-slate-50 px-2">
-                        <div
-                          className={`w-full max-w-10 rounded-t-md ${
-                            week.count === 0 ? 'bg-blue-100' : 'bg-blue-600'
-                          }`}
-                          style={{ height: `${barHeight}%` }}
-                        />
-                      </div>
-
-                      <span className="mt-2 text-center text-[11px] leading-4 text-slate-500 sm:text-xs">
-                        {week.weekStart}
-                      </span>
-                    </div>
-                  )
-                })}
-              </div>
+              <>
+                <WeeklyWinsAreaChart data={dashboard.dealsWonPerWeek} />
+                <ul aria-label="Deals won per week" className="sr-only">
+                  {dashboard.dealsWonPerWeek.map((week) => (
+                    <li key={week.weekStart}>
+                      Week of {week.weekStart}: {week.count} Deals won
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
           </section>
+
+          <div
+            className={`mt-6 grid gap-6 ${dashboard.totalPipelineValue ? 'xl:grid-cols-2' : ''}`}
+          >
+            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+              <div className="mb-5">
+                <h2 className="text-base font-semibold text-slate-900">Win Rate This Month</h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  Won Deals as a share of Deals closed this UTC month
+                </p>
+              </div>
+
+              {closedThisMonth === 0 ? (
+                <p
+                  className="rounded-lg bg-slate-50 px-4 py-6 text-center text-sm text-slate-500"
+                  role="status"
+                >
+                  No Deals won or lost this month yet.
+                </p>
+              ) : (
+                <div
+                  aria-label={`Win rate ${Math.round(winRate)}%: ${dashboard.dealsWonThisMonth} won, ${dashboard.dealsLostThisMonth} lost`}
+                  className="grid items-center gap-6 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)]"
+                  role="img"
+                >
+                  <RadialScore caption="win rate" percent={winRate} />
+                  <dl className="divide-y divide-slate-100 text-sm">
+                    <div className="flex items-center justify-between gap-4 pb-3">
+                      <dt className="flex items-center gap-2.5 text-slate-700">
+                        <span className="size-2.5 rounded-[3px] bg-sage" />
+                        Won
+                      </dt>
+                      <dd className="font-medium tabular-nums text-ink-black">
+                        {dashboard.dealsWonThisMonth.toLocaleString()}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-4 py-3">
+                      <dt className="flex items-center gap-2.5 text-slate-700">
+                        <span className="size-2.5 rounded-[3px] bg-linen" />
+                        Lost
+                      </dt>
+                      <dd className="font-medium tabular-nums text-ink-black">
+                        {dashboard.dealsLostThisMonth.toLocaleString()}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-4 pt-3">
+                      <dt className="text-pebble">Closed this month</dt>
+                      <dd className="tabular-nums text-graphite">
+                        {closedThisMonth.toLocaleString()}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              )}
+            </section>
+
+            {dashboard.totalPipelineValue && (
+              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                <div className="mb-5">
+                  <h2 className="text-base font-semibold text-slate-900">Pipeline Confidence</h2>
+                  <p className="mt-1 text-sm text-slate-500">
+                    How much of the open pipeline is expected to convert, by stage
+                  </p>
+                </div>
+
+                {totalPipelineAmount <= 0 ? (
+                  <p
+                    className="rounded-lg bg-slate-50 px-4 py-6 text-center text-sm text-slate-500"
+                    role="status"
+                  >
+                    No open pipeline value to weigh yet.
+                  </p>
+                ) : (
+                  <div
+                    aria-label={`Pipeline confidence ${Math.round(pipelineConfidence)}%`}
+                    className="grid items-center gap-6 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)]"
+                    role="img"
+                  >
+                    <RadialScore caption="weighted" percent={pipelineConfidence} />
+                    <div>
+                      <dl className="divide-y divide-slate-100 text-sm">
+                        <div className="flex items-center justify-between gap-4 pb-3">
+                          <dt className="flex items-center gap-2.5 text-slate-700">
+                            <span className="size-2.5 rounded-[3px] bg-sage" />
+                            Weighted
+                          </dt>
+                          <dd className="font-medium tabular-nums text-ink-black">
+                            {formatCompactInr(dashboard.weightedPipelineValue.value)}
+                          </dd>
+                        </div>
+                        <div className="flex items-center justify-between gap-4 py-3">
+                          <dt className="flex items-center gap-2.5 text-slate-700">
+                            <span className="size-2.5 rounded-[3px] bg-linen" />
+                            Total
+                          </dt>
+                          <dd className="font-medium tabular-nums text-ink-black">
+                            {formatCompactInr(dashboard.totalPipelineValue.value)}
+                          </dd>
+                        </div>
+                      </dl>
+                      <p className="mt-3 border-t border-hairline pt-3 text-xs leading-5 text-pebble">
+                        Stage probabilities are a project assumption; see Reports.
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
         </>
       )}
 

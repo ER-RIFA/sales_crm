@@ -244,6 +244,29 @@ button:focus-visible {
   background-color: #547e69 !important;
 }
 
+/* Charts: one sage hue at stepped strengths, per DESIGN.md (no new hues). */
+:root {
+  --chart-1: #547e69;
+  --chart-2: #6f957f;
+  --chart-3: #93b09f;
+  --chart-4: #b9cbc0;
+  --chart-5: #8d8d8d;
+}
+
+.crm-chart .recharts-cartesian-grid line {
+  stroke: #e3e3e3;
+}
+
+.crm-chart .recharts-text {
+  fill: #8d8d8d;
+  font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+.crm-chart .recharts-surface:focus,
+.crm-chart .recharts-sector:focus {
+  outline: none;
+}
+
 table {
   border-collapse: separate;
   border-spacing: 0;

@@ -293,14 +293,9 @@ test('Sales Rep can log in and access the dashboard', async ({ page }) => {
   await expect(page.getByRole('list', { name: 'Deals won per week' }).getByRole('listitem')).toHaveCount(8)
   await expect(page.getByText('Owned by you')).toBeVisible()
   await expect(page.getByText('Shared by Another Sales Rep')).toBeVisible()
-  await expect(page.locator('[aria-label="QUALIFIED: 0 Deals"] > div')).toHaveCSS(
-    'width',
-    '0px',
-  )
-  await expect(page.locator('[aria-label="QUALIFIED: 0 Deals"]')).toHaveCSS(
-    'background-color',
-    'rgb(246, 246, 246)',
-  )
+  await expect(
+    page.getByRole('list', { name: 'Open Deals by stage' }).locator('[aria-label="QUALIFIED: 0 Deals"]'),
+  ).toHaveCount(1)
 })
 
 test('Company details show deals accessible to the signed-in user', async ({ page }) => {
