@@ -1,5 +1,5 @@
-import { formatExpectedCloseDate } from '../../api/contracts'
 import type { SafeUser, PastDueAlert, PastDueAlertsResponse } from '../../api/contracts'
+import { PastDueAlertList } from './PastDueAlertList'
 
 interface PastDueAlertPanelProps {
   user: SafeUser
@@ -12,6 +12,7 @@ interface PastDueAlertPanelProps {
   onClose: () => void
   onRetryAlerts: () => void
   onDismissAlert: (alert: PastDueAlert) => void
+  onOpenDeal: (dealId: string) => void
 }
 
 export function PastDueAlertPanel({
@@ -25,6 +26,7 @@ export function PastDueAlertPanel({
   onClose,
   onRetryAlerts,
   onDismissAlert,
+  onOpenDeal,
 }: PastDueAlertPanelProps) {
   return (
     <div
@@ -97,38 +99,13 @@ export function PastDueAlertPanel({
         )}
 
         {pastDueAlerts && pastDueAlerts.alerts.length > 0 && (
-          <ul className="divide-y divide-slate-100">
-            {pastDueAlerts.alerts.map((alert) => (
-              <li
-                className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
-                key={alert.dealId}
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-slate-800">{alert.title}</p>
-                  <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
-                    <span>
-                      Expected close:{' '}
-                      <time dateTime={alert.expectedCloseDate}>
-                        {formatExpectedCloseDate(alert.expectedCloseDate)} UTC
-                      </time>
-                    </span>
-                    <span>Stage: {alert.stage}</span>
-                  </div>
-                </div>
-                {user.id === alert.ownerSalesRepId && (
-                  <button
-                    aria-label={`Dismiss past-due alert for ${alert.title}`}
-                    className="self-start rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition hover:border-slate-400 hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60 sm:self-auto"
-                    disabled={dismissingDealIds.has(alert.dealId)}
-                    onClick={() => onDismissAlert(alert)}
-                    type="button"
-                  >
-                    {dismissingDealIds.has(alert.dealId) ? 'Dismissing…' : 'Dismiss'}
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
+          <PastDueAlertList
+            alerts={pastDueAlerts.alerts}
+            dismissingDealIds={dismissingDealIds}
+            onDismissAlert={onDismissAlert}
+            onOpenDeal={onOpenDeal}
+            user={user}
+          />
         )}
       </section>
     </div>

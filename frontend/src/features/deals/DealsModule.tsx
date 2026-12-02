@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { OPEN_STAGES, PIPELINE_STAGES, createPipelineColumns, ApiError, isDealStage, isCompaniesResponse, isSalesRepOptionsResponse, hasUniqueSalesRepOptions, isDealCollaboratorOptionsResponse, isDealsResponse, isBulkDealResult, uniqueDealIds, isDealResponse, isDealCollaboratorsResponse, isDealCollaboratorResponse, formatExpectedCloseDate, formatInrDecimal, formatCompanyDate, requestJson, getDealRequestErrorMessage, getDealDateInputValue, toUtcDealDateTime } from '../../api/contracts'
 import type { SafeUser, CompanyRecord, DealRecordStage, SafeDeal, SafeDealListItem, DealSelection, DealsPagination, BulkDealResult, SafeDealCollaborator, DealCollaboratorsState, DealCollaboratorOptionsState, SalesRepOption } from '../../api/contracts'
+import { PipelineBoard } from './PipelineBoard'
+import { DEAL_STAGE_TRANSITIONS } from './dealStageTransitions'
 
 type DealSortBy = 'value' | 'expectedCloseDate' | 'updatedAt'
 type DealFormMode = 'create' | 'edit' | null
@@ -30,33 +32,6 @@ const DEAL_STAGE_VALUES: readonly DealRecordStage[] = [
   'LOST',
 ]
 
-interface DealStageTransition {
-  stage: DealRecordStage
-  reasonRequired: boolean
-}
-
-const DEAL_STAGE_TRANSITIONS: Record<
-  DealRecordStage,
-  readonly DealStageTransition[]
-> = {
-  NEW: [{ stage: 'QUALIFIED', reasonRequired: false }],
-  QUALIFIED: [
-    { stage: 'NEW', reasonRequired: true },
-    { stage: 'PROPOSAL', reasonRequired: false },
-  ],
-  PROPOSAL: [
-    { stage: 'QUALIFIED', reasonRequired: true },
-    { stage: 'NEGOTIATION', reasonRequired: false },
-  ],
-  NEGOTIATION: [
-    { stage: 'PROPOSAL', reasonRequired: true },
-    { stage: 'WON', reasonRequired: false },
-    { stage: 'LOST', reasonRequired: false },
-  ],
-  WON: [],
-  LOST: [],
-}
-
 interface DealsModuleProps {
   user: SafeUser
   sessionToken: string | null
@@ -64,6 +39,29 @@ interface DealsModuleProps {
   view: 'deals' | 'pipeline'
   initialDeal: DealSelection | null
   onInitialDealHandled: () => void
+}
+
+async function requestDealStageChange(
+  dealId: string,
+  stage: DealRecordStage,
+  reason: string | undefined,
+  token: string,
+  signal: AbortSignal,
+): Promise<SafeDeal> {
+  const payload = await requestJson(`/deals/${encodeURIComponent(dealId)}/stage`, {
+    method: 'PATCH',
+    token,
+    body: reason ? { stage, reason } : { stage },
+    signal,
+  })
+  if (
+    !isDealResponse(payload) ||
+    payload.deal.id !== dealId ||
+    payload.deal.stage !== stage
+  ) {
+    throw new Error('The server returned an unexpected Deal stage response.')
+  }
+  return payload.deal
 }
 
 export function DealsModule({
@@ -87,6 +85,9 @@ export function DealsModule({
   const [pipelineColumns, setPipelineColumns] = useState(() =>
     createPipelineColumns('', true),
   )
+  const [pipelineStageMove, setPipelineStageMove] = useState<string | null>(null)
+  const [pipelineStageMoveError, setPipelineStageMoveError] = useState('')
+  const [pipelineStageMoveSuccess, setPipelineStageMoveSuccess] = useState('')
   const [searchInput, setSearchInput] = useState('')
   const [appliedSearch, setAppliedSearch] = useState('')
   const [companyFilter, setCompanyFilter] = useState('')
@@ -191,6 +192,8 @@ export function DealsModule({
   const pipelineRequestControllersRef = useRef<
     Partial<Record<DealRecordStage, AbortController>>
   >({})
+  const pipelineStageMoveControllerRef = useRef<AbortController | null>(null)
+  const pipelineStageMutationRef = useRef(false)
   const pipelineFilterQueryRef = useRef('')
   const pipelineSessionExpiredRef = useRef(false)
   const bulkSelectionQueryKeyRef = useRef('')
@@ -573,6 +576,14 @@ export function DealsModule({
     pipelineRetry,
     loadPipelineStage,
   ])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    pipelineStageMoveControllerRef.current = controller
+    return () => {
+      controller.abort()
+    }
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -1491,6 +1502,92 @@ export function DealsModule({
     setPipelineRetry((attempt) => attempt + 1)
   }
 
+  async function movePipelineDeal(
+    deal: SafeDealListItem,
+    stage: DealRecordStage,
+    reason?: string,
+  ): Promise<boolean> {
+    if (pipelineStageMutationRef.current) return false
+    if (!sessionToken) {
+      onSessionExpired()
+      setPipelineStageMoveError(
+        'Your session is unavailable. Sign in again to continue.',
+      )
+      return false
+    }
+
+    const controller = pipelineStageMoveControllerRef.current
+    if (!controller || controller.signal.aborted) {
+      setPipelineStageMoveError(
+        'Unable to change the stage right now. Refresh the pipeline and try again.',
+      )
+      return false
+    }
+    pipelineStageMutationRef.current = true
+    setPipelineStageMove(deal.id)
+    setPipelineStageMoveError('')
+    setPipelineStageMoveSuccess('')
+
+    try {
+      const updatedDeal = await requestDealStageChange(
+        deal.id,
+        stage,
+        reason?.trim() || undefined,
+        sessionToken,
+        controller.signal,
+      )
+      if (controller.signal.aborted) {
+        return false
+      }
+
+      setPipelineStageMoveSuccess(
+        `${deal.title} moved to ${updatedDeal.stage}.`,
+      )
+      refreshDealCollections()
+      return true
+    } catch (error) {
+      if (controller.signal.aborted) {
+        return false
+      }
+      if (error instanceof ApiError && error.status === 401) {
+        onSessionExpired()
+        return false
+      }
+      if (error instanceof ApiError && error.status === 403) {
+        setPipelineStageMoveError(
+          "You do not have permission to change this Deal's stage.",
+        )
+        return false
+      }
+      if (error instanceof ApiError && error.status === 404) {
+        setPipelineStageMoveError(
+          'This Deal is no longer available. Refresh the pipeline and try again.',
+        )
+        refreshDealCollections()
+        return false
+      }
+      if (error instanceof ApiError && error.status === 409) {
+        setPipelineStageMoveError(
+          "This Deal's stage changed or the move is no longer valid. Refresh the pipeline and try again.",
+        )
+        refreshDealCollections()
+        return false
+      }
+      setPipelineStageMoveError(
+        getDealRequestErrorMessage(
+          error,
+          'Unable to change the Deal stage. Check your connection and try again.',
+        ),
+      )
+      return false
+    } finally {
+      if (!controller.signal.aborted) {
+        pipelineStageMutationRef.current = false
+        setPipelineStageMove(null)
+      }
+    }
+  }
+
   function retryDealDetails() {
     if (!selectedDealId) return
     setDealDetail({ dealId: selectedDealId, status: 'loading' })
@@ -1662,23 +1759,13 @@ export function DealsModule({
     setLifecyclePendingAction('transition')
     setLifecycleError('')
     try {
-      const body = transition.reasonRequired ? { stage, reason } : { stage }
-      const payload = await requestJson(
-        `/deals/${encodeURIComponent(deal.id)}/stage`,
-        {
-          method: 'PATCH',
-          token: sessionToken,
-          body,
-          signal: controller.signal,
-        },
+      const updatedDeal = await requestDealStageChange(
+        deal.id,
+        stage,
+        transition.reasonRequired ? reason : undefined,
+        sessionToken,
+        controller.signal,
       )
-      if (
-        !isDealResponse(payload) ||
-        payload.deal.id !== deal.id ||
-        payload.deal.stage !== stage
-      ) {
-        throw new Error('The server returned an unexpected Deal stage response.')
-      }
       if (
         controller.signal.aborted ||
         selectedDealIdRef.current !== deal.id
@@ -1686,8 +1773,8 @@ export function DealsModule({
         return
       }
 
-      setDealDetail({ dealId: deal.id, status: 'loaded', deal: payload.deal })
-      setLifecycleSuccess(`${deal.title} moved to ${payload.deal.stage}.`)
+      setDealDetail({ dealId: deal.id, status: 'loaded', deal: updatedDeal })
+      setLifecycleSuccess(`${deal.title} moved to ${updatedDeal.stage}.`)
       setSelectedTransitionStage('')
       setStageTransitionReason('')
       setLifecycleError('')
@@ -3534,174 +3621,30 @@ export function DealsModule({
       </section>
 
       {view === 'pipeline' ? (
-        <div
-          aria-label="Deal pipeline by stage"
-          className="-mx-4 overflow-x-auto px-4 pb-4 sm:mx-0 sm:px-0"
-          role="region"
-          tabIndex={0}
-        >
-          <div className="flex min-w-max items-start gap-4">
-            {PIPELINE_STAGES.map((stage) => {
-              const column = pipelineColumns[stage]
-              const columnMatches = column.queryKey === pipelineFilterQueryString
-              const stageDeals = columnMatches ? column.deals : []
-              const stageLoading = !columnMatches || column.loading
-              const stageError = columnMatches ? column.error : ''
-              const stagePagination = columnMatches ? column.pagination : null
-
-              return (
-                <section
-                  aria-labelledby={`pipeline-stage-${stage}`}
-                  className="w-[18rem] shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:w-80"
-                  key={stage}
-                >
-                  <div className="mb-4 flex items-start justify-between gap-3">
-                    <h2
-                      className="text-base font-semibold text-slate-900"
-                      id={`pipeline-stage-${stage}`}
-                    >
-                      {stage}
-                    </h2>
-                    <span className="rounded-full bg-white px-2.5 py-1 text-xs font-semibold tabular-nums text-slate-600">
-                      {stagePagination
-                        ? `${stagePagination.total.toLocaleString()} Deals`
-                        : stageLoading
-                          ? 'Loading…'
-                          : stageError
-                            ? 'Unavailable'
-                            : '0 Deals'}
-                    </span>
-                  </div>
-
-                  {stageError && (
-                    <div
-                      className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800"
-                      role="alert"
-                    >
-                      <p>{stageError}</p>
-                      <button
-                        className="mt-2 font-semibold underline underline-offset-2 focus:outline-none focus:ring-2 focus:ring-rose-300"
-                        disabled={stageLoading}
-                        onClick={() => retryPipelineStage(stage)}
-                        type="button"
-                      >
-                        Retry this stage
-                      </button>
-                    </div>
-                  )}
-
-                  {stageLoading && stageDeals.length === 0 && (
-                    <p
-                      aria-live="polite"
-                      className="rounded-lg bg-white px-4 py-6 text-center text-sm text-slate-500"
-                      role="status"
-                    >
-                      Loading {stage.toLowerCase()} Deals…
-                    </p>
-                  )}
-
-                  {!stageLoading && !stageError && stageDeals.length === 0 && (
-                    <p
-                      aria-live="polite"
-                      className="rounded-lg bg-white px-4 py-6 text-center text-sm text-slate-500"
-                      role="status"
-                    >
-                      No Deals in this stage.
-                    </p>
-                  )}
-
-                  {stageDeals.length > 0 && (
-                    <>
-                      <ul className="space-y-3">
-                        {stageDeals.map((deal) => {
-                          const ownerName =
-                            salesRepOptions?.find(
-                              (salesRep) =>
-                                salesRep.id.toLowerCase() ===
-                                deal.ownerSalesRepId.toLowerCase(),
-                            )?.name ??
-                            (deal.ownerSalesRepId.toLowerCase() ===
-                            user.id.toLowerCase()
-                              ? 'You'
-                              : deal.ownerSalesRepId)
-
-                          return (
-                            <li key={deal.id}>
-                              <button
-                                className="w-full rounded-lg border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:border-blue-300 hover:shadow focus:outline-none focus:ring-4 focus:ring-blue-100"
-                                onClick={() => selectDeal(deal)}
-                                ref={(element) => {
-                                  if (element) {
-                                    dealListButtonRefs.current.set(deal.id, element)
-                                  } else {
-                                    dealListButtonRefs.current.delete(deal.id)
-                                  }
-                                }}
-                                type="button"
-                              >
-                                <span className="block truncate text-sm font-semibold text-slate-900">
-                                  {deal.title}
-                                </span>
-                                <span className="mt-1 block truncate text-xs text-slate-600">
-                                  {deal.companyName ?? 'Company unavailable'}
-                                </span>
-                                <span className="mt-3 block text-base font-semibold tabular-nums text-slate-900">
-                                  {formatInrDecimal(deal.value)}
-                                </span>
-                                <span className="mt-3 block space-y-1 text-xs text-slate-500">
-                                  <span className="block">Owner: {ownerName}</span>
-                                  <span className="block">
-                                    Expected close:{' '}
-                                    <time dateTime={deal.expectedCloseDate}>
-                                      {formatExpectedCloseDate(
-                                        deal.expectedCloseDate,
-                                      )}{' '}
-                                      UTC
-                                    </time>
-                                  </span>
-                                </span>
-                              </button>
-                            </li>
-                          )
-                        })}
-                      </ul>
-                      {stagePagination && (
-                        <p className="mt-3 text-xs text-slate-500">
-                          Showing {stageDeals.length.toLocaleString()} of{' '}
-                          {stagePagination.total.toLocaleString()}
-                        </p>
-                      )}
-                    </>
-                  )}
-
-                  {stageLoading && stageDeals.length > 0 && (
-                    <p
-                      aria-live="polite"
-                      className="mt-3 text-sm text-slate-500"
-                      role="status"
-                    >
-                      Loading more Deals…
-                    </p>
-                  )}
-
-                  {stagePagination &&
-                    stagePagination.page < stagePagination.totalPages &&
-                    !stageLoading &&
-                    !stageError && (
-                      <button
-                        className="mt-4 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
-                        disabled={stageLoading}
-                        onClick={() => retryPipelineStage(stage)}
-                        type="button"
-                      >
-                        Load More Deals
-                      </button>
-                    )}
-                </section>
-              )
-            })}
-          </div>
-        </div>
+        <PipelineBoard
+          columns={pipelineColumns}
+          getOwnerName={(deal) =>
+            salesRepOptions?.find(
+              (salesRep) =>
+                salesRep.id.toLowerCase() === deal.ownerSalesRepId.toLowerCase(),
+            )?.name ??
+            (deal.ownerSalesRepId.toLowerCase() === user.id.toLowerCase()
+              ? 'You'
+              : deal.ownerSalesRepId)
+          }
+          moveError={pipelineStageMoveError}
+          moveSuccess={pipelineStageMoveSuccess}
+          movingDealId={pipelineStageMove}
+          onDealCardRef={(dealId, element) => {
+            if (element) dealListButtonRefs.current.set(dealId, element)
+            else dealListButtonRefs.current.delete(dealId)
+          }}
+          onMoveDeal={movePipelineDeal}
+          onOpenDeal={selectDeal}
+          onRetryStage={retryPipelineStage}
+          queryKey={pipelineFilterQueryString}
+          stages={PIPELINE_STAGES}
+        />
       ) : (
         <>
           {dealsError && (

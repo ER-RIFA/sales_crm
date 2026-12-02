@@ -33,7 +33,12 @@ const dashboard = {
   timezone: 'UTC',
   openDeals: {
     count: 0,
-    byStage: [],
+    byStage: [
+      { stage: 'NEW', count: 0 },
+      { stage: 'QUALIFIED', count: 0 },
+      { stage: 'PROPOSAL', count: 0 },
+      { stage: 'NEGOTIATION', count: 0 },
+    ],
     byOwner: [],
   },
   weightedPipelineValue: { value: '0' },
@@ -45,15 +50,60 @@ const dashboard = {
   })),
 }
 
+const salesRepDashboard = {
+  ...dashboard,
+  openDeals: {
+    count: 2,
+    byStage: [
+      { stage: 'NEW', count: 1 },
+      { stage: 'QUALIFIED', count: 0 },
+      { stage: 'PROPOSAL', count: 1 },
+      { stage: 'NEGOTIATION', count: 0 },
+    ],
+    byOwner: [
+      { ownerSalesRepId: salesRep.id, ownerName: salesRep.name, count: 1 },
+      {
+        ownerSalesRepId: '507f1f77bcf86cd799439014',
+        ownerName: 'Another Sales Rep',
+        count: 1,
+      },
+    ],
+  },
+  weightedPipelineValue: { value: '800.2500' },
+}
+
 const alerts = {
   generatedAt: '2026-01-01T00:00:00.000Z',
   count: 0,
   alerts: [],
 }
 
+const overdueDealId = '507f1f77bcf86cd799439013'
+const overdueAlerts = {
+  generatedAt: '2026-01-01T00:00:00.000Z',
+  count: 1,
+  alerts: [
+    {
+      dealId: overdueDealId,
+      title: 'Northstar renewal',
+      expectedCloseDate: '2025-12-15T00:00:00.000Z',
+      stage: 'NEGOTIATION',
+      ownerSalesRepId: salesRep.id,
+    },
+  ],
+}
+
+interface MockOptions {
+  dashboardStatus?: number
+  alertsStatus?: number
+  dashboardData?: typeof dashboard | typeof salesRepDashboard
+  pastDueAlerts?: typeof alerts | typeof overdueAlerts
+}
+
 async function mockAuthenticatedSession(
   page: import('@playwright/test').Page,
   user: TestUser,
+  options: MockOptions = {},
 ) {
   await page.route('**/api/auth/login', async (route) => {
     await route.fulfill({
@@ -65,17 +115,25 @@ async function mockAuthenticatedSession(
 
   await page.route('**/api/dashboard', async (route) => {
     await route.fulfill({
-      status: 200,
+      status: options.dashboardStatus ?? 200,
       contentType: 'application/json',
-      body: JSON.stringify(dashboard),
+      body: JSON.stringify(
+        options.dashboardStatus && options.dashboardStatus >= 400
+          ? { error: 'Dashboard temporarily unavailable.' }
+          : (options.dashboardData ?? dashboard),
+      ),
     })
   })
 
   await page.route('**/api/alerts/past-due', async (route) => {
     await route.fulfill({
-      status: 200,
+      status: options.alertsStatus ?? 200,
       contentType: 'application/json',
-      body: JSON.stringify(alerts),
+      body: JSON.stringify(
+        options.alertsStatus && options.alertsStatus >= 400
+          ? { error: 'Past-due alerts temporarily unavailable.' }
+          : (options.pastDueAlerts ?? alerts),
+      ),
     })
   })
 }
@@ -104,10 +162,17 @@ test('Manager can log in and access the dashboard', async ({ page }) => {
   await expect(
     page.getByRole('navigation', { name: 'Primary navigation' }),
   ).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Dashboard', level: 1 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Open Deals by Stage' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Open Deals by Owner' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Deals Won per Week' })).toBeVisible()
+  await expect(page.getByText('Weighted Pipeline Value')).toBeVisible()
+  await expect(page.getByText('Deals Won This Month')).toBeVisible()
+  await expect(page.getByText('Deals Lost This Month')).toBeVisible()
 })
 
 test('Sales Rep can log in and access the dashboard', async ({ page }) => {
-  await mockAuthenticatedSession(page, salesRep)
+  await mockAuthenticatedSession(page, salesRep, { dashboardData: salesRepDashboard })
 
   await page.goto('/login')
   await page.getByLabel('Email').fill(salesRep.email)
@@ -121,4 +186,133 @@ test('Sales Rep can log in and access the dashboard', async ({ page }) => {
   await expect(
     page.getByRole('navigation', { name: 'Primary navigation' }),
   ).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'My Sales Dashboard', level: 1 }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Accessible deals by stage' }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Accessible deals by owner' }),
+  ).toBeVisible()
+  await expect(page.getByText('Accessible Open Deals')).toBeVisible()
+  await expect(page.getByText('Owned by you')).toBeVisible()
+  await expect(page.getByText('Shared by Another Sales Rep')).toBeVisible()
+  await expect(page.locator('[aria-label="QUALIFIED: 0 Deals"] > div')).toHaveCSS(
+    'width',
+    '0px',
+  )
+  await expect(page.locator('[aria-label="QUALIFIED: 0 Deals"]')).toHaveCSS(
+    'background-color',
+    'rgb(246, 246, 246)',
+  )
+})
+
+test('Sales Rep dashboard shows overdue deal details and opens the deal', async ({ page }) => {
+  await mockAuthenticatedSession(page, salesRep, { pastDueAlerts: overdueAlerts })
+  await page.route('**/api/deals**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    const isDealDetail = path === `/api/deals/${overdueDealId}`
+    await route.fulfill({
+      status: isDealDetail ? 404 : 200,
+      contentType: 'application/json',
+      body: JSON.stringify(
+        isDealDetail
+          ? { error: 'Deal details are not part of this test.' }
+          : {
+              deals: [],
+              pagination: { page: 1, pageSize: 25, total: 0, totalPages: 0 },
+            },
+      ),
+    })
+  })
+  await page.route('**/api/companies', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ companies: [] }),
+    })
+  })
+
+  await page.goto('/login')
+  await page.getByLabel('Email').fill(salesRep.email)
+  await page.getByLabel('Password').fill('test-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+
+  const alertPanel = page.locator('#past-due-alert-panel')
+  await page.getByRole('button', { name: 'Past-due alerts, 1 alerts' }).click()
+  await expect(alertPanel).toBeVisible()
+  await alertPanel.getByRole('button', { name: 'Open deal Northstar renewal' }).click()
+  await expect(page).toHaveURL(`/deals/${overdueDealId}`)
+
+  await page.goBack()
+  await expect(page).toHaveURL('/')
+
+  const overdueSection = page.getByRole('region', { name: 'Overdue deals' })
+  await expect(overdueSection.getByText('Northstar renewal')).toBeVisible()
+  await expect(overdueSection.getByText(/Expected close:/)).toBeVisible()
+  await expect(overdueSection.getByText('Stage: NEGOTIATION')).toBeVisible()
+
+  await overdueSection.getByRole('button', { name: 'Open deal Northstar renewal' }).click()
+  await expect(page).toHaveURL(`/deals/${overdueDealId}`)
+})
+
+test('Sales Rep can dismiss an overdue alert from the dashboard', async ({ page }) => {
+  let dismissalRequests = 0
+  await mockAuthenticatedSession(page, salesRep, { pastDueAlerts: overdueAlerts })
+  await page.route('**/api/alerts/past-due/*/dismiss', async (route) => {
+    dismissalRequests += 1
+    await route.fulfill({ status: 204 })
+  })
+
+  await page.goto('/login')
+  await page.getByLabel('Email').fill(salesRep.email)
+  await page.getByLabel('Password').fill('test-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+
+  const overdueSection = page.getByRole('region', { name: 'Overdue deals' })
+  await overdueSection
+    .getByRole('button', { name: 'Dismiss past-due alert for Northstar renewal' })
+    .click()
+
+  await expect(overdueSection.getByText('No overdue deals.')).toBeVisible()
+  expect(dismissalRequests).toBe(1)
+})
+
+test('Sales Rep dashboard renders empty overdue state and dashboard errors', async ({ page }) => {
+  await mockAuthenticatedSession(page, salesRep, {
+    dashboardStatus: 503,
+    alertsStatus: 503,
+  })
+
+  await page.goto('/login')
+  await page.getByLabel('Email').fill(salesRep.email)
+  await page.getByLabel('Password').fill('test-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'Dashboard temporarily unavailable.' }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'Past-due alerts temporarily unavailable.' }),
+  ).toBeVisible()
+
+  await page.route('**/api/dashboard', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(dashboard),
+    })
+  })
+  await page.route('**/api/alerts/past-due', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(alerts),
+    })
+  })
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await page.getByRole('button', { name: 'Retry alerts' }).click()
+
+  await expect(page.getByText('No overdue deals.')).toBeVisible()
 })

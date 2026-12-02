@@ -1,3 +1,4 @@
+
 import { useCallback, useMemo } from 'react'
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom'
 import type {
@@ -58,6 +59,7 @@ interface CompanyRouteProps {
 
 function CompanyRoute({ user, sessionToken, onSessionExpired }: CompanyRouteProps) {
   const { id } = useParams()
+
   return (
     <CompaniesModule
       initialCompanyId={id ?? null}
@@ -78,10 +80,12 @@ interface DealRouteProps {
 
 function DealRoute({ user, sessionToken, onSessionExpired, view }: DealRouteProps) {
   const { id } = useParams()
+
   const initialDeal = useMemo(
     () => (id ? { id, ownerSalesRepId: '', companyName: null } : null),
     [id],
   )
+
   return (
     <DealsModule
       initialDeal={initialDeal}
@@ -96,14 +100,22 @@ function DealRoute({ user, sessionToken, onSessionExpired, view }: DealRouteProp
 
 export function AppRoutes(props: AppRoutesProps) {
   const navigate = useNavigate()
+
   const openCompany = useCallback(
     (companyId: string) => navigate(`/companies/${encodeURIComponent(companyId)}`),
     [navigate],
   )
+
   const openDeal = useCallback(
     (deal: DealSelection) => navigate(`/deals/${encodeURIComponent(deal.id)}`),
     [navigate],
   )
+
+  const openDealById = useCallback(
+    (dealId: string) => navigate(`/deals/${encodeURIComponent(dealId)}`),
+    [navigate],
+  )
+
   const user = props.user
 
   if (!props.isAuthenticated || !user) {
@@ -140,6 +152,7 @@ export function AppRoutes(props: AppRoutesProps) {
     <Routes>
       <Route element={<Navigate replace to="/" />} path="/login" />
       <Route element={<Navigate replace to="/" />} path="/register" />
+
       <Route
         element={
           <ProtectedRoute isAuthenticated={props.isAuthenticated && user !== null} />
@@ -154,6 +167,7 @@ export function AppRoutes(props: AppRoutesProps) {
               dismissalError={props.dismissalError}
               dismissingDealIds={props.dismissingDealIds}
               onDismissAlert={props.onDismissAlert}
+              onOpenDeal={openDealById}
               onLogout={props.onLogout}
               onRetry={props.onRetryDashboard}
               onRetryAlerts={props.onRetryAlerts}
@@ -171,10 +185,21 @@ export function AppRoutes(props: AppRoutesProps) {
                 error={props.dashboardError}
                 loading={props.dashboardLoading}
                 onRetry={props.onRetryDashboard}
+                role={user.role}
+                user={user}
+                pastDueAlerts={props.pastDueAlerts}
+                alertsLoading={props.alertsLoading}
+                alertsError={props.alertsError}
+                dismissalError={props.dismissalError}
+                dismissingDealIds={props.dismissingDealIds}
+                onRetryAlerts={props.onRetryAlerts}
+                onDismissAlert={props.onDismissAlert}
+                onOpenDeal={openDealById}
               />
             }
             index
           />
+
           <Route
             element={
               <CompanyRoute
@@ -185,6 +210,7 @@ export function AppRoutes(props: AppRoutesProps) {
             }
             path="companies"
           />
+
           <Route
             element={
               <CompanyRoute
@@ -195,6 +221,7 @@ export function AppRoutes(props: AppRoutesProps) {
             }
             path="companies/:id"
           />
+
           <Route
             element={
               <DealRoute
@@ -206,6 +233,7 @@ export function AppRoutes(props: AppRoutesProps) {
             }
             path="deals"
           />
+
           <Route
             element={
               <DealRoute
@@ -217,6 +245,7 @@ export function AppRoutes(props: AppRoutesProps) {
             }
             path="deals/:id"
           />
+
           <Route
             element={
               <DealRoute
@@ -228,6 +257,7 @@ export function AppRoutes(props: AppRoutesProps) {
             }
             path="pipeline"
           />
+
           <Route
             element={
               <CollaboratorsModule
@@ -240,6 +270,7 @@ export function AppRoutes(props: AppRoutesProps) {
             }
             path="collaborators"
           />
+
           <Route
             element={
               <ActivityModule
@@ -250,6 +281,7 @@ export function AppRoutes(props: AppRoutesProps) {
             }
             path="activity"
           />
+
           <Route
             element={
               <ReportsModule
@@ -263,6 +295,7 @@ export function AppRoutes(props: AppRoutesProps) {
             }
             path="reports"
           />
+
           <Route element={<Navigate replace to="/" />} path="*" />
         </Route>
       </Route>

@@ -18,6 +18,7 @@ interface WorkspaceLayoutProps {
   onRetryAlerts: () => void
   onToggleAlerts: () => void
   onDismissAlert: (alert: PastDueAlert) => void
+  onOpenDeal: (dealId: string) => void
   onLogout: () => void
 }
 
@@ -34,6 +35,7 @@ export function WorkspaceLayout({
   onRetryAlerts,
   onToggleAlerts,
   onDismissAlert,
+  onOpenDeal,
   onLogout,
 }: WorkspaceLayoutProps) {
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
@@ -199,6 +201,7 @@ export function WorkspaceLayout({
           isOpen={alertsOpen}
           onClose={onToggleAlerts}
           onDismissAlert={onDismissAlert}
+          onOpenDeal={onOpenDeal}
           onRetryAlerts={onRetryAlerts}
           pastDueAlerts={pastDueAlerts}
           user={user}
