@@ -12,5 +12,8 @@
     "lint": "npm run lint --workspace frontend",
     "test:backend": "npm test --workspace backend",
     "seed:manager": "npm run seed:manager --workspace backend"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
   }
 }
